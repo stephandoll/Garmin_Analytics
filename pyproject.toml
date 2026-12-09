@@ -1,0 +1,134 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "garmin-analytics"
+version = "0.1.0"
+description = "Local Garmin Connect warehouse, Streamlit dashboard, and read-only MCP server for fitness analytics with GitHub Copilot."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "sdoll" }]
+keywords = ["garmin", "fitness", "analytics", "mcp", "copilot", "streamlit"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Database",
+    "Topic :: Scientific/Engineering",
+]
+
+# Core runtime dependencies. Pinned upper bounds for reproducibility on
+# new-device installs (see plan.md "Dependency management").
+dependencies = [
+    "garmin-health-data>=2.11,<3.0",
+    "pandas>=2.1,<3.0",
+    "numpy>=1.26,<3.0",
+    "tomli>=2.0;python_version<'3.11'",
+    "tzdata>=2024.1",
+    "tzlocal>=5.2,<6.0",
+    "python-dateutil>=2.8",
+]
+
+[project.optional-dependencies]
+dashboard = [
+    "streamlit>=1.32,<2.0",
+    "plotly>=5.20,<7.0",
+    "pydeck>=0.9,<1.0",
+]
+mcp = [
+    "fastmcp>=2.0,<3.0",
+]
+weather = [
+    "httpx>=0.27,<1.0",
+]
+push = [
+    "garminconnect[workout]>=0.3,<1.0",
+]
+dev = [
+    "pytest>=7.4,<9.0",
+    "pytest-cov>=4.1,<7.0",
+    "ruff>=0.6,<1.0",
+    "pre-commit>=3.5,<5.0",
+    "detect-secrets>=1.5,<2.0",
+    "pip-tools>=7.4,<8.0",
+]
+all = [
+    "garmin-analytics[dashboard,mcp,weather,push,dev]",
+]
+
+[project.scripts]
+garmin-mcp = "garmin_mcp.server:main"
+garmin-analytics-doctor = "garmin_analytics.doctor:main"
+garmin-course-surface-backfill = "garmin_analytics.course_surface:main"
+
+[project.urls]
+Homepage = "https://github.com/stephandoll/Garmin_Analytics"
+Source = "https://github.com/stephandoll/Garmin_Analytics"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["garmin_analytics*", "garmin_dashboard*", "garmin_mcp*"]
+
+[tool.setuptools.package-data]
+garmin_analytics = ["*.sql"]
+
+# ----------------------------------------------------------------------
+# Tooling configuration
+# ----------------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+extend-exclude = [".venv", "garmin_files", "logs"]
+
+[tool.ruff.lint]
+select = [
+    "E", "F", "W",     # pycodestyle + pyflakes
+    "I",               # isort
+    "B",               # bugbear
+    "UP",              # pyupgrade
+    "SIM",             # simplify
+    "PLR",             # pylint refactor
+    "RUF",             # ruff-specific
+]
+ignore = [
+    "E501",            # line length (formatter handles)
+    "PLR0913",         # too many args (analytics signatures get wide)
+    "PLR2004",         # magic values
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["PLR2004", "B011"]
+"src/garmin_analytics/db_compat_views.py" = ["PLR0912", "PLR0915"]
+
+[tool.pytest.ini_options]
+minversion = "7.4"
+testpaths = ["tests"]
+addopts = [
+    "-ra",
+    "--strict-markers",
+    "--strict-config",
+]
+filterwarnings = [
+    "error",
+    "ignore::DeprecationWarning:pandas",
+    "ignore::DeprecationWarning:dateutil",
+]
+markers = [
+    "slow: long-running tests (multi-second)",
+    "needs_network: tests that hit external services",
+]
+
+[tool.coverage.run]
+source = ["src"]
+omit = ["src/garmin_dashboard/*", "tests/*"]

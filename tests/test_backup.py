@@ -1,0 +1,222 @@
+"""Tests for ZIP backup + restore."""
+
+from __future__ import annotations
+
+import sqlite3
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from garmin_analytics.backup import (
+    BackupManifest,
+    create_backup,
+    list_backups,
+    restore_backup,
+    rotate_backups,
+)
+from garmin_analytics.config import load_config
+
+
+def _make_warehouse(tmp_path: Path) -> Path:
+    db_path = tmp_path / "garmin_data.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE activity (id INTEGER PRIMARY KEY, sport TEXT);
+        INSERT INTO activity VALUES (1, 'cycling');
+        INSERT INTO activity VALUES (2, 'running');
+        CREATE TABLE user_profile (user_id INTEGER, max_hr INTEGER);
+        INSERT INTO user_profile VALUES (1, 190);
+        """
+    )
+    conn.commit()
+    conn.close()
+    return db_path
+
+
+def _make_raw_files(tmp_path: Path) -> Path:
+    raw = tmp_path / "garmin_files"
+    storage = raw / "storage"
+    storage.mkdir(parents=True)
+    (storage / "activity_1.fit").write_bytes(b"FIT_BYTES_1")
+    (storage / "activity_2.fit").write_bytes(b"FIT_BYTES_2")
+    return raw
+
+
+@pytest.fixture
+def warehouse(tmp_path):
+    db_path = _make_warehouse(tmp_path)
+    raw_dir = _make_raw_files(tmp_path)
+
+    cfg_path = tmp_path / "garmin_analytics.toml"
+    cfg_path.write_text(
+        f"""
+[user]
+timezone = "UTC"
+
+[units]
+distance = "km"
+elevation = "m"
+temperature = "C"
+weight = "kg"
+pace = "min/km"
+
+[paths]
+db_path = "{db_path.as_posix()}"
+raw_files_dir = "{raw_dir.as_posix()}"
+backup_dest = "{(tmp_path / "backups").as_posix()}"
+log_dir = "{(tmp_path / "logs").as_posix()}"
+
+[logging]
+level = "INFO"
+keep_days = 14
+toast_on_failure = false
+
+[sync]
+retention_downsample_older_than = "12m"
+retention_downsample_grain = "60s"
+retention_prune_older_than = "12m"
+
+[weather]
+enabled = false
+provider = "open-meteo"
+backfill_on_sync = false
+
+[dashboard]
+default_rolling_window_samples = 5
+default_intraday_grain = "auto"
+map_color_metric = "speed"
+
+[mcp]
+max_rows_per_query = 10000
+max_points_per_series = 500
+query_timeout_sec = 30
+
+[backup]
+keep_last = 10
+include_tokens = false
+schedule = "weekly"
+""",
+        encoding="utf-8",
+    )
+    return load_config(cfg_path)
+
+
+class TestCreateBackup:
+    def test_writes_zip_with_db_and_raw_files(self, warehouse, tmp_path):
+        dest = tmp_path / "out"
+        result = create_backup(warehouse, dest)
+        assert result.path.exists()
+        assert result.path.suffix == ".zip"
+        with zipfile.ZipFile(result.path) as zf:
+            names = zf.namelist()
+            assert "garmin_data.db" in names
+            assert "BACKUP_MANIFEST.json" in names
+            raw_entries = [n for n in names if n.startswith("garmin_files/")]
+            assert len(raw_entries) == 2
+
+    def test_manifest_round_trips_via_restore(self, warehouse, tmp_path):
+        dest = tmp_path / "out"
+        result = create_backup(warehouse, dest)
+        target = tmp_path / "restored"
+        manifest = restore_backup(result.path, destination=target)
+        assert isinstance(manifest, BackupManifest)
+        assert manifest.db_sha256 == result.manifest.db_sha256
+        restored_db = target / "garmin_data.db"
+        assert restored_db.exists()
+        # confirm tables made it across
+        conn = sqlite3.connect(restored_db)
+        try:
+            rows = conn.execute("SELECT COUNT(*) FROM activity").fetchone()
+            assert rows[0] == 2
+        finally:
+            conn.close()
+
+    def test_db_only_skips_raw_files(self, warehouse, tmp_path):
+        dest = tmp_path / "out_db_only"
+        result = create_backup(warehouse, dest, db_only=True)
+        with zipfile.ZipFile(result.path) as zf:
+            names = zf.namelist()
+            assert "garmin_data.db" in names
+            assert not any(n.startswith("garmin_files/") for n in names)
+        assert result.manifest.db_only is True
+
+    def test_does_not_include_tokens_by_default(self, warehouse, tmp_path):
+        dest = tmp_path / "out_no_tokens"
+        result = create_backup(warehouse, dest)
+        with zipfile.ZipFile(result.path) as zf:
+            assert not any("garmin_tokens" in n for n in zf.namelist())
+        assert result.manifest.include_tokens is False
+
+    def test_manifest_contains_row_counts(self, warehouse, tmp_path):
+        dest = tmp_path / "rc"
+        result = create_backup(warehouse, dest)
+        assert result.manifest.row_counts.get("activity") == 2
+        assert result.manifest.row_counts.get("user_profile") == 1
+
+    def test_temp_file_is_renamed_on_success(self, warehouse, tmp_path):
+        dest = tmp_path / "atomic"
+        result = create_backup(warehouse, dest)
+        assert not result.path.with_suffix(".zip.tmp").exists()
+        assert result.path.exists()
+
+
+class TestRotation:
+    def test_keeps_only_last_n(self, warehouse, tmp_path, monkeypatch):
+        dest = tmp_path / "rot"
+        dest.mkdir()
+        # Hand-craft 5 fake backup files; oldest first
+        for i in range(5):
+            (dest / f"garmin_backup_2024010{i}_120000.zip").write_bytes(b"x")
+        removed = rotate_backups(dest, keep_last=3)
+        remaining = list_backups(dest)
+        assert len(remaining) == 3
+        assert len(removed) == 2
+
+    def test_zero_keeps_all(self, tmp_path):
+        dest = tmp_path / "zero"
+        dest.mkdir()
+        (dest / "garmin_backup_20240101_120000.zip").write_bytes(b"x")
+        removed = rotate_backups(dest, keep_last=0)
+        assert len(removed) == 1
+
+
+class TestRestoreSafety:
+    def test_refuses_to_overwrite_without_force(self, warehouse, tmp_path):
+        dest = tmp_path / "rs"
+        result = create_backup(warehouse, dest)
+        target = tmp_path / "restored"
+        target.mkdir()
+        (target / "garmin_data.db").write_bytes(b"existing")
+        with pytest.raises(FileExistsError):
+            restore_backup(result.path, destination=target)
+
+    def test_force_overwrites(self, warehouse, tmp_path):
+        dest = tmp_path / "rs2"
+        result = create_backup(warehouse, dest)
+        target = tmp_path / "restored2"
+        target.mkdir()
+        (target / "garmin_data.db").write_bytes(b"existing")
+        manifest = restore_backup(result.path, destination=target, force=True)
+        assert manifest.db_sha256 == result.manifest.db_sha256
+
+
+class TestListBackups:
+    def test_sorted_newest_first(self, tmp_path):
+        dest = tmp_path / "ls"
+        dest.mkdir()
+        (dest / "garmin_backup_20240101_120000.zip").write_bytes(b"x")
+        (dest / "garmin_backup_20240201_120000.zip").write_bytes(b"x")
+        (dest / "garmin_backup_20240301_120000.zip").write_bytes(b"x")
+        # Junk files must be ignored.
+        (dest / "random.zip").write_bytes(b"x")
+        result = list_backups(dest)
+        assert [p.name for p in result] == [
+            "garmin_backup_20240301_120000.zip",
+            "garmin_backup_20240201_120000.zip",
+            "garmin_backup_20240101_120000.zip",
+        ]
+
+    def test_empty_dest_returns_empty(self, tmp_path):
+        assert list_backups(tmp_path / "missing") == []

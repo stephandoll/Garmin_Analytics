@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "garmin-analytics": {
+      "command": "<ABSOLUTE_PATH_TO_REPO>/.venv/Scripts/python.exe",
+      "args": ["-m", "garmin_mcp.server"],
+      "cwd": "<ABSOLUTE_PATH_TO_REPO>"
+    }
+  }
+}

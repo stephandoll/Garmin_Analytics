@@ -1,0 +1,92 @@
+# garmin_analytics.toml — portable user configuration.
+#
+# Copy to `garmin_analytics.toml` (git-ignored) and edit. Read by every
+# component (sync, dashboard, MCP server, backup, bootstrap, doctor).
+# Backed up inside every ZIP produced by scripts/backup.ps1 so a restore
+# on a new device picks up the same settings.
+
+[user]
+# IANA timezone name. Auto-detected at bootstrap via tzlocal; override
+# here if you travel or use a server in another zone.
+timezone = "America/Los_Angeles"
+
+[units]
+distance = "mi"  # "mi" | "km"
+elevation = "ft"  # "ft" | "m"
+temperature = "F"  # "F"  | "C"
+weight = "lb"  # "lb" | "kg"
+pace = "min/mi"  # "min/mi" | "min/km"
+
+[paths]
+# All paths may be absolute or relative to the repo root.
+db_path = "./garmin_data.db"
+raw_files_dir = "./garmin_files"
+backup_dest = "D:/Backups/Garmin"  # change to your preferred destination
+log_dir = "./logs"
+
+[logging]
+level = "INFO"  # DEBUG | INFO | WARNING | ERROR
+keep_days = 14
+toast_on_failure = true  # Windows BurntToast notifications
+
+[sync]
+# Retention policy applied during scheduled syncs by garmin-health-data.
+retention_downsample_older_than = "12m"
+retention_downsample_grain = "60s"
+retention_prune_older_than = "12m"
+
+[weather]
+enabled = true
+provider = "open-meteo"
+backfill_on_sync = true
+
+[dashboard]
+default_rolling_window_samples = 5
+default_intraday_grain = "auto"
+map_color_metric = "speed"  # "speed" | "hr" | "power"
+
+[event_readiness]
+event_group_gap_days = 1
+active_day_min_distance_m = 40000.0
+active_day_min_hours = 2.5
+match_distance_weight = 0.45
+match_elevation_weight = 0.30
+match_days_weight = 0.25
+historical_match_limit = 8
+durability_windows_days = "90,180,365"
+durability_block_days = "2,3,4,7"
+durability_warning_pct = 115.0
+fatigue_tsb_threshold = -20.0
+very_fresh_tsb_threshold = 20.0
+fresh_status_tsb_threshold = 25.0
+taper_tsb_min = -10.0
+building_ctl_delta = 2.0
+day1_load_spike_ratio = 1.4
+low_sleep_score = 65.0
+high_stress = 55.0
+low_body_battery = 25.0
+# Folder for the "Write combined GPX to disk" button on the Event Readiness page.
+gpx_output_dir = "./exports/courses"
+
+[mcp]
+max_rows_per_query = 10000
+max_points_per_series = 500
+query_timeout_sec = 30
+
+[training_plans]
+output_dir = "./training_plans"
+garmin_push_enabled = false
+default_dry_run = true
+calendar_sync_enabled = true
+event_sync_enabled = true
+calendar_months_back = 1
+calendar_months_ahead = 6
+course_surface_osm_enabled = true
+course_surface_osm_endpoint = "https://overpass-api.de/api/interpreter"
+course_surface_osm_radius_m = 30
+course_surface_osm_timeout_sec = 30
+
+[backup]
+keep_last = 10
+include_tokens = false  # keep tokens OUT of backups (recommended)
+schedule = "weekly"  # "daily" | "weekly" | "monthly"

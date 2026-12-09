@@ -1,0 +1,381 @@
+# Troubleshooting
+
+> Start every debugging session with `scripts\doctor.ps1`. Then read
+> the right log under `<log_dir>` (defaults to `./logs`). This page
+> covers the common failures and the structured way to interpret them.
+
+## Step 1: `doctor.ps1`
+
+```powershell
+.\scripts\doctor.ps1
+```
+
+`doctor.ps1` is read-only and prints a colored, line-by-line report.
+Exit code is 0 only when every check passes. Each check has one of
+three outcomes:
+
+| Marker | Meaning |
+| --- | --- |
+| `OK` (green) | Check passed. |
+| `WARN` (yellow) | Non-fatal: feature works but is degraded. |
+| `FAIL` (red) | Blocking: fix this before moving on. |
+
+Read failures top-down -- a `FAIL` on Python version cascades into
+every other check.
+
+The checks, in order:
+
+1. **Python 3.10+ available** (`python --version`).
+2. **SQLite >= 3.35** (`sqlite3 --version`).
+3. **`.venv\` exists** and `python -c "import garmin_analytics"` works.
+4. **Required packages import**: `streamlit`, `fastmcp`, `pandas`,
+   `plotly`, `garmin_health_data`. If Garmin workout push is enabled,
+   `garminconnect` is checked too.
+5. **`garmin_data.db` exists** and is readable.
+6. **OAuth tokens exist** at `~/.garminconnect/<id>/`.
+7. **`garmin info`** runs cleanly (verifies the upstream pipeline can
+   read the DB).
+8. **MCP server boots** and responds to a `tools/list` request.
+9. **MCP configs in detected clients** reference paths that exist.
+10. **Scheduled tasks** (if registered) are enabled.
+11. **`last_sync.json`** is present and recent (warn at >24h, fail at
+    >7d behind).
+
+## Step 2: read the right log
+
+All entrypoints write structured JSON-lines logs (one event per line)
+plus a human-readable `.txt` mirror. Default `log_dir` is `./logs`;
+override in `garmin_analytics.toml`.
+
+| Symptom | Log to read |
+| --- | --- |
+| Bootstrap failed | `bootstrap.log` |
+| Sync failed | `sync.log` |
+| Backup failed | `backup.log` |
+| Dashboard won't start | `dashboard.log` (only created when dashboard runs) |
+| MCP can't list / call tools | `mcp.log` |
+| Doctor reported FAIL | `doctor.log` |
+
+Each line is a structured event. The last `RUN_SUMMARY` event per run
+has the final `{status, duration_sec, rows_added, files_added, errors}`
+verdict. To pull the last sync's outcome quickly:
+
+```powershell
+Get-Content .\logs\sync.log -Tail 1 | ConvertFrom-Json
+```
+
+Logs rotate daily and keep the last 14 days by default
+(`[logging] keep_days` in `garmin_analytics.toml`).
+
+## Common failures
+
+### Sync: 401 / 403 / `LoginError` / `AuthError`
+
+**Cause:** OAuth tokens expired or revoked. Garmin's Cloudflare WAF
+also returns 403 sometimes during partial outages.
+
+**Fix:**
+
+```powershell
+.\.venv\Scripts\python.exe -m garmin_health_data auth
+```
+
+(Or `garmin auth` if `.venv` is activated.)
+
+You'll be prompted for email + password and, if your account has MFA
+enabled, the code. Tokens land under `~/.garminconnect/<id>/`. Re-run
+sync.
+
+If `garmin auth` itself fails, see [auth.md](auth.md) for the MFA
+flow and the Cloudflare delay.
+
+### Sync: takes forever on first run
+
+**Cause:** Garmin's Cloudflare bot protection. The upstream auth
+client has a deliberate 30-45s pre-submit delay to avoid 429 rate
+limits. A multi-year backfill is therefore slow on first run (~30 min
+for 10 years is common on similar tools) but completes unattended.
+
+**Fix:** patience. If Garmin pushes back mid-run (any 429s in
+`sync.log`), wait an hour and re-run `backfill.ps1` -- it resumes from
+the last successful date.
+
+### Backfill: `DONE with N failed chunk(s)` (exit code 3)
+
+**Cause:** One or more 6-month chunks failed even after the in-script
+retry. Common reasons: a transient Cloudflare 429, a network blip, or
+(less often) a specific date range whose Garmin data is malformed.
+
+**What it means:** Exit code 3 is **partial success** — the warehouse
+is populated and usable, but some date ranges are missing. The
+bootstrap wizard treats this as a warning (not a fail) so MCP and
+scheduled-task setup continue.
+
+**Fix:** the failed chunks are listed by index and date range on the
+final lines of the script output, and a sidecar JSON is written to
+`logs\backfill-failures-<UTC-timestamp>.json`. To retry only the
+failures (much faster than re-running the whole range):
+
+```powershell
+.\scripts\backfill.ps1 -RetryFailed "logs\backfill-failures-<stamp>.json"
+```
+
+If the same chunks keep failing on repeated retries, inspect the
+`last_error` field in the sidecar and the corresponding `sync.log`
+section — a permanent failure usually means a specific date range has
+no data or a corrupted activity that needs manual triage.
+
+### Backfill: `DONE: every chunk failed` (exit code 1)
+
+**Cause:** Every chunk failed, which almost always means broken
+credentials (`tokens/` directory missing or stale), an account locked
+by Garmin's bot protection, or no network at all.
+
+**Fix:**
+
+1. Confirm you can reach Garmin Connect from a browser.
+2. Run `.\scripts\doctor.ps1` — it checks tokens and the last-sync
+   timestamp.
+3. If tokens are stale, re-authenticate by running
+   `.venv\Scripts\garmin login` and then re-run `backfill.ps1`.
+
+### Sync: `database is locked`
+
+**Cause:** something else (an old Streamlit process, a hung
+`garmin extract`, a previous backup that didn't close cleanly) is
+holding a write lock.
+
+**Fix:**
+
+```powershell
+# Find python processes that might be holding the DB.
+Get-Process python -ErrorAction SilentlyContinue | Format-Table Id, Path, StartTime
+```
+
+Identify the stale one (usually the oldest), then:
+
+```powershell
+Stop-Process -Id <pid>
+```
+
+WAL mode (enabled on first open by `db.py`) lets readers and writers
+coexist, so this should be rare. If it persists, check the
+`-wal` and `-shm` sidecar files next to `garmin_data.db` -- a clean
+`garmin info` will checkpoint them.
+
+### Bootstrap / doctor: `imports: Missing: <pkg>` even though pip says the package IS installed
+
+**Cause:** A previous `pip install` (often the upstream package
+restructuring its module layout between versions) left orphan files
+behind -- a sibling `.py` module from the old version coexists with
+the new package directory, and a stale `__pycache__` makes Python pick
+up an `auth.py` that's missing classes the new `oauth_proxy/proxy.py`
+needs. The package directory is there, so `pip show fastmcp` succeeds,
+but `import fastmcp` raises `ImportError: cannot import name '...'`.
+
+This first surfaced as: `fastmcp` 2.14.x ships both
+`fastmcp/server/auth/oauth_proxy.py` (old single-file module from a
+prior install) **and** `fastmcp/server/auth/oauth_proxy/` (new
+package), and the package's `proxy.py` imports
+`PrivateKeyJWTClientAuthenticator` from `auth.py` -- which only exists
+in the new layout.
+
+**Fix (general):** clean uninstall + force reinstall without using the
+pip cache:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip uninstall -y <pkg>
+Remove-Item -Recurse -Force .\.venv\Lib\site-packages\<pkg> -ErrorAction SilentlyContinue
+.\.venv\Scripts\python.exe -m pip install --force-reinstall --no-cache-dir <pkg>
+```
+
+The `Remove-Item` step is the one a plain `pip install --force-reinstall`
+misses -- pip won't delete orphan files at paths the wheel didn't ship.
+
+The newer `doctor.ps1` / `bootstrap.ps1` distinguishes
+`ModuleNotFoundError` ("really missing → pip install") from other
+`ImportError` ("installed but broken → uninstall + force-reinstall")
+and shows the actual exception.
+
+### Bootstrap: `[XX] initial_sync: sync exited with code 1` with a PowerShell parser error like `The string is missing the terminator: "` or `Missing closing '}'`
+
+**Cause:** A `scripts/*.ps1` file contains a non-ASCII character (em-dash `—`,
+en-dash `–`, smart-quote, unicode arrow `→`, etc.) **and** the bootstrap is
+launching it via `powershell.exe` (Windows PowerShell 5.1), which reads
+`.ps1` files in the system ANSI codepage rather than UTF-8. The em-dash
+gets mojibake'd into `â€"` -- and that stray `"` terminates the string
+literal early, so the parser sees an unclosed `{` and bails.
+
+The repo policy is **scripts/\*.ps1 must be pure ASCII** -- enforced by
+`tests/test_scripts_encoding.py`. Run that test before pushing any change
+to a `.ps1` file.
+
+**Fix if you hit this in the wild:**
+
+1. `git pull` (this section was added together with a guard test plus the
+   removal of every non-ASCII character that previously shipped).
+2. If you've added a `.ps1` of your own with smart punctuation, replace
+   `—`/`–` with `-` or `--`, `→` with `->`, smart quotes with `'`/`"`,
+   and `…` with `...`.
+3. As a belt-and-braces measure, `bootstrap.py` now prefers `pwsh.exe`
+   (PowerShell 7+, UTF-8 native) over `powershell.exe` when both are
+   installed -- install [PowerShell 7](https://aka.ms/powershell) and the
+   ANSI-codepage reader stops being a factor at all.
+
+### Dashboard: `streamlit: command not found` or import errors
+
+**Cause:** `.venv` not activated, or extras weren't installed.
+
+**Fix:**
+
+```powershell
+.\scripts\dashboard.ps1
+```
+
+`dashboard.ps1` activates the venv automatically. If it still fails,
+re-bootstrap to pick up missing extras:
+
+```powershell
+.\scripts\bootstrap.ps1
+```
+
+This is idempotent and only installs what's missing.
+
+### Dashboard: pages crash with "no such table: <name>"
+
+**Cause:** Database is empty (no sync has run) or the upstream schema
+has drifted.
+
+**Fix:**
+
+```powershell
+.\scripts\doctor.ps1
+.\scripts\sync.ps1 -Days 30
+```
+
+Refresh the dashboard browser tab. Cache invalidates the moment the
+DB is updated.
+
+### MCP: Copilot says "no tools available" / can't find `garmin_*`
+
+**Cause:** The MCP config in your client doesn't point at this
+machine's venv, or the client wasn't restarted after install.
+
+**Fix:**
+
+```powershell
+.\scripts\install-mcp-configs.ps1
+```
+
+Then **fully quit and re-open** Copilot CLI (or VS Code) -- MCP
+servers are spawned at client startup. From inside the client:
+
+> ping the garmin server
+
+Should return `{ok: true, ts: ...}` from `garmin_ping`.
+
+If still failing, check `mcp.log`. A common pattern:
+
+```
+{"event": "tool_register_failed", "error": "ModuleNotFoundError: No module named 'pandas'"}
+```
+
+means the venv installed without the right extras -- re-bootstrap.
+
+### MCP: queries return "Forbidden SQL keyword"
+
+**Cause:** The safety layer in
+[`src/garmin_mcp/safety.py`](../src/garmin_mcp/safety.py) blocks all
+write/DDL operations (INSERT, UPDATE, DELETE, CREATE, DROP, ALTER,
+PRAGMA, ATTACH, etc.) including inside comments. This is intentional
+-- the MCP server is read-only.
+
+**Fix:** rewrite the query as a pure `SELECT` (or `WITH ... SELECT`).
+If the LLM keeps trying write queries, prompt it more directly:
+"This is a read-only data warehouse. Run a SELECT to answer it."
+
+### MCP: query times out at 30s
+
+**Cause:** SQLite query hit the watchdog timeout. The query is
+probably hitting `activity_ts_metric` without filtering by activity_id
+or time range.
+
+**Fix:**
+
+1. Look at the SQL in `mcp.log` (logged before each execution).
+2. Add a filter (`WHERE activity_id = ?` or `WHERE ts BETWEEN ?
+   AND ?`).
+3. If a legitimate analytical query needs more time, bump
+   `[mcp] query_timeout_sec` in `garmin_analytics.toml`. Don't push
+   above 120 -- a hung query starves the LLM.
+
+### Backup: verification failed
+
+**Cause:** The `testzip()` or SHA-256 round-trip check after writing
+detected corruption. Usually disk full or a flaky external drive.
+
+**Fix:**
+
+* The failed write is left as `garmin_backup_<stamp>.zip.failed`
+  next to where the good one would have been.
+* `backup.log` has the underlying error.
+* Free up space / swap the drive and re-run. Backups are idempotent
+  -- each run produces a fresh ZIP.
+
+### Backup: "directory not writable" / permission denied
+
+**Cause:** OneDrive sometimes file-locks during sync; network shares
+need auth; external drives may be mounted read-only.
+
+**Fix:** point `--dest` at a folder you know is writable and re-run.
+
+### Scheduled task: "Status: Ready" but never runs
+
+**Cause:** Common Windows pitfalls -- task set to "only when user is
+logged on" but you ran it from an admin shell; battery setting blocks
+it on laptops; the script or PowerShell executable moved after the task
+was registered. Result `2147942402` (`0x80070002`) means a file was not
+found; check the action's executable as well as its script path.
+
+**Fix:**
+
+* Task Scheduler -> "Garmin Analytics Daily Sync" / "Garmin Analytics Weekly Backup" -> right-click
+  -> "Run" -- this exposes the immediate failure reason in the
+  History tab.
+* Refresh the action with an existing PowerShell executable:
+
+  ```powershell
+  .\scripts\install-scheduled-task.ps1
+  .\scripts\install-backup-task.ps1 -Dest "D:\Backups\Garmin"
+  ```
+
+  For an existing backup task, use its current destination, `-KeepLast`,
+  and any `-DbOnly` / `-IncludeTokens` flags if you want to retain them.
+  Both installers update only the action of an existing task, preserving
+  its schedule, principal, and settings. Time/schedule options apply to
+  new tasks only; use Task Scheduler to change an existing trigger.
+  Installers prefer an existing `pwsh` application on PATH, falling back
+  to an existing `powershell` application. Both set an explicit repository
+  working directory.
+
+* Confirm "Allow task to be run on demand" is checked.
+
+## Where to look when nothing matches
+
+1. `last_sync.json` (path from `garmin_analytics.toml`, default
+   `./last_sync.json`) for the headline `{status, err, latest_date}`.
+2. `<log_dir>\<component>.log` for structured events.
+3. `<log_dir>\<component>.log.txt` for the same events in
+   human-readable form.
+4. `scripts\doctor.ps1 -Verbose` for extra diagnostics.
+
+## Reporting bugs
+
+When opening an issue, please include:
+
+* `scripts\doctor.ps1` output (sanitize paths that contain your name).
+* The last 100 lines of the relevant `.log.txt`.
+* Python + SQLite versions.
+* OS (Windows 10/11 build, or macOS / Linux distro).
+
+Don't include `garmin_tokens.json` or `garmin_data.db`.

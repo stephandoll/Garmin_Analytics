@@ -1,0 +1,72 @@
+# --- Garmin data (NEVER commit) ----------------------------------------------
+garmin_data.db
+garmin_data.db-shm
+garmin_data.db-wal
+garmin_data.db-journal
+garmin_files/
+logs/
+training_plans/
+
+# Backups produced by scripts/backup.ps1
+garmin_backup_*.zip
+garmin_backup_*.zip.tmp
+garmin_backup_*.zip.failed
+
+# Per-device user configuration (template only is committed)
+garmin_analytics.toml
+last_sync.json
+
+# Secrets
+.env
+.env.*
+!.env.example
+.secrets.baseline
+
+# Garmin OAuth tokens (live under ~/.garminconnect/ but guard against accidents)
+garmin_tokens.json
+oauth1_token.json
+oauth2_token.json
+
+# --- Python ------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+
+# Testing / coverage
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.cover
+
+# Type checking
+.pytype/
+
+# --- Streamlit ---------------------------------------------------------------
+.streamlit/secrets.toml
+
+# --- IDEs --------------------------------------------------------------------
+.vscode/
+!.vscode/mcp.json.example
+.idea/
+*.swp
+*~
+
+# --- OS ----------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
