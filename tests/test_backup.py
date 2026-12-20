@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
 import zipfile
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -163,6 +166,17 @@ class TestCreateBackup:
 
 
 class TestRotation:
+    def test_missing_raw_source_never_rotates_last_complete_backup(self, warehouse, tmp_path):
+        dest = tmp_path / "archives"
+        old = create_backup(warehouse, dest, keep_last=1)
+        previous = old.path.rename(dest / "garmin_backup_20000101_000000.zip")
+        warehouse.raw_files_dir.rename(tmp_path / "unmounted")
+        with pytest.raises(FileNotFoundError, match="raw directory"):
+            create_backup(warehouse, dest, keep_last=1)
+        assert list_backups(dest) == [previous]
+        snapshot = create_backup(warehouse, dest, keep_last=1, db_only=True)
+        assert list_backups(dest) == [snapshot.path, previous]
+
     def test_keeps_only_last_n(self, warehouse, tmp_path, monkeypatch):
         dest = tmp_path / "rot"
         dest.mkdir()
@@ -183,6 +197,84 @@ class TestRotation:
 
 
 class TestRestoreSafety:
+    @pytest.mark.parametrize("invalid", ["sha", "counts", "traversal"])
+    def test_bad_archive_never_replaces_existing_data(self, warehouse, tmp_path, invalid):
+        original = create_backup(warehouse, tmp_path / "out")
+        manifest = asdict(original.manifest)
+        if invalid == "sha":
+            manifest["db_sha256"] = "0" * 64
+        elif invalid == "counts":
+            manifest["row_counts"]["activity"] += 1
+        bad = tmp_path / "invalid.zip"
+        with zipfile.ZipFile(original.path) as source, zipfile.ZipFile(bad, "w") as archive:
+            for name in source.namelist():
+                if name != "BACKUP_MANIFEST.json":
+                    archive.writestr(name, source.read(name))
+            archive.writestr("BACKUP_MANIFEST.json", json.dumps(manifest))
+            if invalid == "traversal":
+                archive.writestr("../outside", b"bad")
+        target = tmp_path / "restore"
+        target.mkdir()
+        db = target / "garmin_data.db"
+        db.write_bytes(b"original")
+        with pytest.raises(OSError):
+            restore_backup(bad, destination=target, force=True)
+        assert db.read_bytes() == b"original"
+        assert list(target.iterdir()) == [db]
+        assert not (tmp_path / "outside").exists()
+
+    def test_old_archive_locks_and_metadata_are_not_installed(self, warehouse, tmp_path):
+        result = create_backup(warehouse, tmp_path / "out")
+        manifest = asdict(result.manifest)
+        manifest["raw_file_count"] += 1
+        manifest["raw_total_bytes"] += 4
+        legacy = tmp_path / "legacy.zip"
+        with zipfile.ZipFile(result.path) as source, zipfile.ZipFile(legacy, "w") as archive:
+            for name in source.namelist():
+                if name != "BACKUP_MANIFEST.json":
+                    archive.writestr(name, source.read(name))
+            archive.writestr("BACKUP_MANIFEST.json", json.dumps(manifest))
+            archive.writestr("garmin_files/.sync.lock", b"busy")
+            archive.writestr("garmin_analytics.toml", b"wrong settings")
+        target = tmp_path / "restore"
+        target.mkdir()
+        config = target / "garmin_analytics.toml"
+        config.write_bytes(b"local")
+        restore_backup(legacy, destination=target)
+        assert config.read_bytes() == b"local"
+        assert not (target / "garmin_files/.sync.lock").exists()
+        assert not (target / "BACKUP_MANIFEST.json").exists()
+        assert len(list((target / "garmin_files/storage").iterdir())) == 2
+
+    def test_failed_db_publication_rolls_back_raw_tree(self, warehouse, tmp_path, monkeypatch):
+        result = create_backup(warehouse, tmp_path / "out")
+        target = tmp_path / "restore"
+
+        def blocked(*args):
+            raise OSError("write failed")
+
+        monkeypatch.setattr(os, "link", blocked)
+        with pytest.raises(OSError, match="write failed"):
+            restore_backup(result.path, destination=target)
+        assert not list(target.iterdir())
+
+    @pytest.mark.parametrize("conflict", ["garmin_files", "garmin_data.db-wal"])
+    def test_raw_and_wal_conflicts_are_preserved(self, warehouse, tmp_path, conflict):
+        result = create_backup(warehouse, tmp_path / "out")
+        target = tmp_path / "restore"
+        target.mkdir()
+        (target / conflict).touch()
+        with pytest.raises(FileExistsError):
+            restore_backup(result.path, destination=target, force=True)
+        assert (target / conflict).exists()
+        assert not (target / "garmin_data.db").exists()
+
+    def test_unmounted_cloud_folder_does_not_create_local_backups(self, warehouse, tmp_path):
+        mount = tmp_path / "not-mounted"
+        with pytest.raises(OSError, match="active mount"):
+            create_backup(warehouse, mount / "backups", require_mount=mount)
+        assert not mount.exists()
+
     def test_refuses_to_overwrite_without_force(self, warehouse, tmp_path):
         dest = tmp_path / "rs"
         result = create_backup(warehouse, dest)

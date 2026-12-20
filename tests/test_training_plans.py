@@ -5,7 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from garmin_analytics.config import Config, TrainingPlansConfig
+import pytest
+
+from garmin_analytics.config import Config, ConfigError, TrainingPlansConfig, UserConfig
 from garmin_analytics.garmin_workouts import (
     _to_garmin_workout,
     _tokenstore_path,
@@ -65,6 +67,29 @@ def test_propose_training_plan_warns_on_missing_evidence() -> None:
     )
     codes = {w["code"] for w in plan["warnings"]}
     assert {"limited_activity_history", "missing_zones"}.issubset(codes)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"available_days": ["Tuesday", "Thursday"]},
+        {"available_days": ["Tuesday", "Wednesday", "Thursday"], "long_day": "Sunday"},
+        {"event_date": "2024-07-04"},
+        {"event_date": "2024-09-30"},
+    ],
+)
+def test_infeasible_schedule_is_not_silently_adjusted(invalid):
+    with pytest.raises(ValueError):
+        propose_training_plan(
+            evidence={}, goal="race", start_date="2024-07-01", weeks=4, days_per_week=3, **invalid
+        )
+
+
+def test_workouts_end_before_the_event():
+    plan = propose_training_plan(
+        evidence={}, goal="race", start_date="2024-07-01", weeks=4, event_date="2024-07-25"
+    )
+    assert max(w["date"] for w in plan["workouts"]) == "2024-07-23"
 
 
 def test_propose_training_plan_keeps_preferred_long_day_when_many_days_available() -> None:
@@ -148,6 +173,58 @@ class _FakeWorkout:
         self.kwargs = kwargs
 
 
+def test_reviewed_edits_cannot_upload_a_stale_export(tmp_path):
+    cfg = Config(repo_root=tmp_path, training_plans=TrainingPlansConfig(garmin_push_enabled=True))
+    plan = _plan()
+    plan["workouts"][0]["date"] = "2024-07-03"
+    client = _FakeGarminClient()
+    result = push_training_plan_to_garmin(
+        plan, config=cfg, client=client, dry_run=False, confirm=True
+    )
+    assert result["code"] == "invalid_plan" and not client.uploaded
+    plan.pop("garmin_export")
+    assert push_training_plan_to_garmin(plan, config=cfg)["operations"][0]["date"] == "2024-07-03"
+
+
+def test_schedule_retry_reuses_remote_id_and_skips_completed_work(tmp_path, monkeypatch):
+    cfg = Config(repo_root=tmp_path, training_plans=TrainingPlansConfig(garmin_push_enabled=True))
+    client = _FakeGarminClient()
+    plan = _plan()
+    with monkeypatch.context() as patch:
+
+        def offline(*_):
+            raise RuntimeError("not scheduled")
+
+        patch.setattr(client, "schedule_workout", offline)
+        first = push_training_plan_to_garmin(
+            plan, config=cfg, client=client, dry_run=False, confirm=True
+        )
+        assert first["status"] == "partial"
+        assert first["created_workouts"][0]["garmin_workout_id"] == 1
+        assert first["created_workouts"][0]["scheduled"] is False
+    for _ in range(2):
+        result = push_training_plan_to_garmin(
+            plan, config=cfg, client=client, dry_run=False, confirm=True
+        )
+        assert result["status"] == "success"
+    assert len(client.uploaded) == len(client.scheduled) == len(plan["workouts"])
+    assert client.scheduled[0][0] == 1
+
+
+def test_account_must_be_unambiguous_and_match_the_review(tmp_path):
+    for account in ("11", "22"):
+        directory = tmp_path / ".garminconnect" / account
+        directory.mkdir(parents=True)
+        (directory / "garmin_tokens.json").touch()
+    with pytest.raises(ConfigError, match="Multiple"):
+        _tokenstore_path()
+    cfg = Config(repo_root=tmp_path, user=UserConfig(user_id=22))
+    assert push_training_plan_to_garmin(_plan(), config=cfg)["user_id"] == 22
+    wrong = _plan()
+    wrong["created_for"]["user_id"] = 11
+    assert push_training_plan_to_garmin(wrong, config=cfg)["code"] == "ambiguous_account"
+
+
 class _FakeSegment:
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
@@ -196,6 +273,17 @@ def test_garmin_workout_conversion_passes_required_step_order() -> None:
     assert steps[1]["step_order"] == 2
     assert [child["step_order"] for child in steps[1]["workout_steps"]] == [3, 4]
     assert steps[2]["step_order"] == 5
+    interval, recovery = steps[1]["workout_steps"]
+    assert (
+        interval["zoneNumber"] == 4
+        and interval["target_type"]["workoutTargetTypeKey"] == "heart.rate.zone"
+    )
+    assert (
+        steps[0]["duration_seconds"]
+        + steps[1]["iterations"] * (interval["duration_seconds"] + recovery["duration_seconds"])
+        + steps[2]["duration_seconds"]
+        == interval_workout["duration_sec"]
+    )
     assert workout_obj.kwargs["sportType"]["sportTypeKey"] == "running"
 
 

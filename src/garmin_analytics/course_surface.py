@@ -12,12 +12,13 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from itertools import pairwise
 from typing import Any
 
 from . import db as db_mod
 from .config import Config, load_config
+from .timeutil import UTC
 
 __all__ = [
     "SurfaceEstimate",

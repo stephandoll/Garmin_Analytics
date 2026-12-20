@@ -66,13 +66,16 @@ param(
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Python = Join-Path $RepoRoot ".venv\Scripts\python.exe"
-$LogDir = Join-Path $RepoRoot "logs"
 
 if (-not (Test-Path $Python)) {
     Write-Error "Python venv not found. Run scripts\bootstrap.ps1 first."
     exit 2
 }
 
+Set-Location -LiteralPath $RepoRoot
+$paths = & $Python -c "import json; from garmin_analytics.config import load_config; c=load_config(); c.validate_extraction_paths(); print(json.dumps([str(c.db_path),str(c.log_dir)]))"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$dbPath, $LogDir = $paths | ConvertFrom-Json
 if (-not (Test-Path $LogDir)) {
     New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 }
@@ -139,7 +142,7 @@ foreach ($chunk in $plan) {
     for ($attempt = 1; $attempt -le $attempts; $attempt++) {
         try {
             $endExclusive = ([datetime]::ParseExact($chunk.End, "yyyy-MM-dd", $null)).AddDays(1).ToString("yyyy-MM-dd")
-            & $Python -m garmin_analytics.extract --start-date $chunk.Start --end-date $endExclusive
+            & $Python -m garmin_analytics.extract --db-path $dbPath --start-date $chunk.Start --end-date $endExclusive
             if ($LASTEXITCODE -ne 0) {
                 throw "garmin extract exited with code $LASTEXITCODE"
             }

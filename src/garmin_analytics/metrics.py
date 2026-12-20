@@ -26,6 +26,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
+from .config import Config
 from .db import sql_dt
 from .timeutil import local_day_utc_window_naive, to_local_day
 from .zones import HRZones, default_hr_zones
@@ -153,6 +154,7 @@ def training_load_series(
     end: date,
     user_id: int | None = None,
     warmup_days: int | None = None,
+    config: Config | None = None,
 ) -> TrainingLoadSeries:
     """Compute (CTL, ATL, TSB) from the warehouse's training-load column.
 
@@ -179,7 +181,7 @@ def training_load_series(
     info = list(conn.execute("PRAGMA table_info(v_activity)"))
     cols = {row[1].lower() for row in info}
 
-    _, fetch_end_utc = local_day_utc_window_naive(end)
+    _, fetch_end_utc = local_day_utc_window_naive(end, config)
     sql = (
         "SELECT start_ts, COALESCE(training_load, 0) AS load FROM v_activity "
         "WHERE datetime(start_ts) < datetime(?)"
@@ -187,7 +189,7 @@ def training_load_series(
     params: list = [sql_dt(fetch_end_utc)]
     if warmup_days is not None:
         warmup_start = start - timedelta(days=max(0, int(warmup_days)))
-        fetch_start_utc, _ = local_day_utc_window_naive(warmup_start)
+        fetch_start_utc, _ = local_day_utc_window_naive(warmup_start, config)
         sql += " AND datetime(start_ts) >= datetime(?)"
         params.append(sql_dt(fetch_start_utc))
     if user_id is not None and "user_id" in cols:
@@ -196,7 +198,7 @@ def training_load_series(
 
     daily: dict[date, float] = {}
     for ts_raw, load in conn.execute(sql, params):
-        day = _local_day_from_db_ts(ts_raw)
+        day = _local_day_from_db_ts(ts_raw, config)
         if day is not None:
             daily[day] = daily.get(day, 0.0) + float(load or 0.0)
 
@@ -416,20 +418,26 @@ def weekly_distance_by_sport(
     *,
     start: date,
     end: date,
+    user_id: int | None = None,
+    config: Config | None = None,
 ) -> dict[tuple[date, str], float]:
     """Return weekly distance totals keyed by ``(week_start_monday, sport)``."""
     _ensure_views(conn)
     if not _conn_has_view(conn, "v_activity"):
         return {}
-    start_utc, _ = local_day_utc_window_naive(start)
-    _, end_utc = local_day_utc_window_naive(end)
+    start_utc, _ = local_day_utc_window_naive(start, config)
+    _, end_utc = local_day_utc_window_naive(end, config)
     sql = (
         "SELECT start_ts, sport, COALESCE(distance, 0) AS dist "
         "FROM v_activity WHERE datetime(start_ts) >= datetime(?) AND datetime(start_ts) < datetime(?)"
     )
     out: dict[tuple[date, str], float] = {}
-    for ts_raw, sport, dist in conn.execute(sql, (sql_dt(start_utc), sql_dt(end_utc))):
-        d = _local_day_from_db_ts(ts_raw)
+    params: list[str | int] = [sql_dt(start_utc), sql_dt(end_utc)]
+    if user_id is not None:
+        sql += " AND user_id = ?"
+        params.append(user_id)
+    for ts_raw, sport, dist in conn.execute(sql, params):
+        d = _local_day_from_db_ts(ts_raw, config)
         if d is None:
             continue
         monday = d - timedelta(days=d.weekday())
@@ -460,10 +468,10 @@ def _ensure_views(conn: sqlite3.Connection) -> None:
         pass
 
 
-def _local_day_from_db_ts(value: object) -> date | None:
+def _local_day_from_db_ts(value: object, config: Config | None = None) -> date | None:
     if not isinstance(value, str):
         return None
     try:
-        return to_local_day(datetime.fromisoformat(value.replace("Z", "+00:00")))
+        return to_local_day(datetime.fromisoformat(value.replace("Z", "+00:00")), config)
     except ValueError:
         return None

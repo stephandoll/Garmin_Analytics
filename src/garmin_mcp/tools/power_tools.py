@@ -6,13 +6,13 @@ import sqlite3
 from datetime import date, timedelta
 from typing import Any
 
+from garmin_analytics.config import Config
 from garmin_analytics.db import sql_dt
-from garmin_analytics.metrics import (
-    power_duration_curve as _pd_curve,
-)
 from garmin_analytics.metrics import (
     power_summary as _power_summary,
 )
+from garmin_analytics.power import PowerStream, read_power_stream
+from garmin_analytics.sport_taxonomy import classify
 from garmin_analytics.timeutil import local_day_utc_window_naive, local_today
 
 __all__ = [
@@ -44,27 +44,57 @@ def cycling_power_summary(
             "ftp_watts": None,
             "error": "no FTP found in user_profile; pass ftp_watts explicitly",
         }
-    watts = _load_power_series(conn, activity_id)
-    if not watts:
+    stream = (
+        read_power_stream(conn, activity_id)
+        if _has_table(conn, "v_activity_ts_metric")
+        else PowerStream([], 1)
+    )
+    if not stream.runs:
         return {
             "activity_id": activity_id,
             "ftp_watts": ftp,
             "samples": 0,
             "note": "no power samples found for this activity",
         }
-    summary = _power_summary(watts, ftp_watts=ftp, sample_seconds=1)
-    pd = _pd_curve(watts, durations_sec=_DEFAULT_DURATIONS_SEC, sample_seconds=1)
-    return {
+    out = {
         "activity_id": activity_id,
         "ftp_watts": ftp,
-        "samples": len(watts),
+        "samples": sum(map(len, stream.runs)),
+        "sample_seconds": stream.cadence,
+        "units": {
+            "avg_power": "W",
+            "normalized_power": "W",
+            "peaks": "W",
+            "work_kj": "kJ",
+            "duration_sec": "s",
+        },
+        "peaks": {
+            f"{d}s": round(w, 1) if w is not None else None
+            for d, w in zip(
+                _DEFAULT_DURATIONS_SEC, stream.peaks(_DEFAULT_DURATIONS_SEC), strict=True
+            )
+        },
+    }
+    if len(stream.runs) != 1 or len(stream.runs[0]) < 2 or 30 % stream.cadence:
+        return {
+            **out,
+            "duration_sec": None,
+            "work_kj": None,
+            "normalized_power": None,
+            "tss": None,
+            "intensity_factor": None,
+            "avg_power": None,
+            "note": "Insufficient continuous coverage for ride totals or 30-second normalized power.",
+        }
+    summary = _power_summary(stream.runs[0], ftp_watts=ftp, sample_seconds=stream.cadence)
+    return {
+        **out,
         "duration_sec": summary.duration_sec,
         "avg_power": round(summary.avg_power, 1),
         "normalized_power": round(summary.np, 1),
         "intensity_factor": round(summary.if_, 3),
         "tss": round(summary.tss, 1),
         "work_kj": round(summary.work_kj, 1),
-        "peaks": {f"{d}s": round(w, 1) for d, w in zip(pd.durations_sec, pd.watts, strict=True)},
     }
 
 
@@ -75,6 +105,7 @@ def power_duration_curve(
     durations_sec: list[int] | None = None,
     end_date: date | str | None = None,
     user_id: int | None = None,
+    config: Config | None = None,
 ) -> dict[str, Any]:
     """Return the best rolling power at each duration over the last N days.
 
@@ -85,35 +116,40 @@ def power_duration_curve(
     queries; defaults to today.
     """
     cuts = tuple(durations_sec) if durations_sec else _DEFAULT_DURATIONS_SEC
-    end = _coerce_end(end_date)
+    end = _coerce_end(end_date, config)
     start = end - timedelta(days=days - 1)
-    start_utc, _ = local_day_utc_window_naive(start)
-    _, end_utc = local_day_utc_window_naive(end)
+    start_utc, _ = local_day_utc_window_naive(start, config)
+    _, end_utc = local_day_utc_window_naive(end, config)
 
     if not _has_table(conn, "v_activity") or not _has_table(conn, "v_activity_ts_metric"):
-        return {"window_days": days, "durations_sec": list(cuts), "watts": [0.0] * len(cuts)}
+        return {
+            "window_days": days,
+            "durations_sec": list(cuts),
+            "watts": [None] * len(cuts),
+            "units": "W",
+        }
 
     cols = _columns(conn, "v_activity")
     sql = (
-        "SELECT activity_id AS aid FROM v_activity "
-        "WHERE LOWER(sport) LIKE 'cycl%' "
-        "AND datetime(start_ts) >= datetime(?) AND datetime(start_ts) < datetime(?)"
+        "SELECT activity_id AS aid,sport,sub_sport FROM v_activity "
+        "WHERE datetime(start_ts) >= datetime(?) AND datetime(start_ts) < datetime(?)"
     )
     params: list[Any] = [sql_dt(start_utc), sql_dt(end_utc)]
     if user_id is not None and "user_id" in cols:
         sql += " AND user_id = ?"
         params.append(user_id)
-    activity_ids = [row["aid"] for row in conn.execute(sql, params)]
+    activity_ids = [
+        row["aid"]
+        for row in conn.execute(sql, params)
+        if classify(row["sport"], row["sub_sport"]).base_sport == "cycling"
+    ]
 
-    bests: list[float] = [0.0] * len(cuts)
+    bests: list[float | None] = [None] * len(cuts)
     best_aid: list[int | None] = [None] * len(cuts)
     for aid in activity_ids:
-        watts = _load_power_series(conn, aid)
-        if not watts:
-            continue
-        pd = _pd_curve(watts, durations_sec=cuts, sample_seconds=1)
-        for i, w in enumerate(pd.watts):
-            if w > bests[i]:
+        for i, w in enumerate(read_power_stream(conn, aid).peaks(cuts)):
+            best = bests[i]
+            if w is not None and (best is None or w > best):
                 bests[i] = float(w)
                 best_aid[i] = int(aid)
 
@@ -123,7 +159,8 @@ def power_duration_curve(
         "end": end.isoformat(),
         "activity_count": len(activity_ids),
         "durations_sec": list(cuts),
-        "watts": [round(w, 1) for w in bests],
+        "watts": [round(w, 1) if w is not None else None for w in bests],
+        "units": "W",
         "best_activity_id_by_duration": {
             str(d): aid for d, aid in zip(cuts, best_aid, strict=True)
         },
@@ -134,25 +171,14 @@ def _user_ftp(conn: sqlite3.Connection) -> int | None:
     if not _has_table(conn, "user_profile"):
         return None
     cols = _columns(conn, "user_profile")
-    if "ftp_watts" not in cols:
+    field = next((key for key in ("ftp_watts", "ftp") if key in cols), None)
+    if field is None:
         return None
-    row = conn.execute("SELECT ftp_watts FROM user_profile LIMIT 1").fetchone()
+    order = " ORDER BY latest DESC" if "latest" in cols else ""
+    row = conn.execute(f'SELECT "{field}" AS ftp_watts FROM user_profile{order} LIMIT 1').fetchone()
     if row is None or row["ftp_watts"] is None:
         return None
     return int(row["ftp_watts"])
-
-
-def _load_power_series(conn: sqlite3.Connection, activity_id: int) -> list[float]:
-    if not _has_table(conn, "v_activity_ts_metric"):
-        return []
-    cols = _columns(conn, "v_activity_ts_metric")
-    if "power" not in cols:
-        return []
-    rows = conn.execute(
-        "SELECT power FROM v_activity_ts_metric WHERE activity_id = ? ORDER BY ts",
-        (activity_id,),
-    ).fetchall()
-    return [float(r["power"]) for r in rows if r["power"] is not None]
 
 
 def _has_table(conn: sqlite3.Connection, name: str) -> bool:
@@ -184,9 +210,9 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row[1].lower() for row in conn.execute(f'PRAGMA table_info("{table}")')}
 
 
-def _coerce_end(end_date: date | str | None) -> date:
+def _coerce_end(end_date: date | str | None, config: Config | None) -> date:
     if end_date is None:
-        return local_today()
+        return local_today(config)
     if isinstance(end_date, date):
         return end_date
     return date.fromisoformat(str(end_date))

@@ -28,16 +28,24 @@ Use when: 1-2 question patterns this tool is the right answer for.
 Don't use when: pointer to a better tool for adjacent questions.
 ```
 
-**Units in responses are always explicit** (every numeric metric has
-either a `_units` sibling field or a `units:` map in the payload).
+**Use the labeled display values when reporting measurements.** Activity
+cards preserve raw fields such as `distance` and add `distance_m`, a
+`units` map and user-preferred `display` values. For example, 1,609.344 m
+is `{"value": 1.0, "unit": "mi"}` for miles. Telemetry keeps raw `value`
+and `units` with converted `display_value` and `display_unit` where applicable.
 
-**Time-series tools cap point counts at 500 per series** so a full
+**Intraday tools cap point counts at the lower of the requested limit,
+`mcp.max_points_per_series` and 500** so a full
 24-hour stream cannot blow the LLM context window. The actual
 `grain_seconds` and `points` used is echoed back in the response so the
 LLM can warn the user about resolution loss.
 
-**Dates are always `YYYY-MM-DD` in the user's local time zone**
-(configured in `garmin_analytics.toml`).
+**Dates are `YYYY-MM-DD` in the configured local time zone**. Tool timestamps
+use local ISO strings with an explicit offset, including the repeated hour
+at the end of daylight saving. Activity `start_ts` and `end_ts` now report
+local instants just like `start_ts_local` and `end_ts_local`. For absolute
+comparisons use the corresponding `*_utc` fields. Raw `garmin_query` SQL
+results retain the warehouse's native UTC and SI conventions.
 
 ---
 
@@ -141,7 +149,8 @@ Newest-first activity summaries.
 - **Example response:**
   ```json
   {"activities": [
-    {"id": 19284, "start_ts": "2026-05-30T07:14:00Z",
+    {"id": 19284, "start_ts": "2026-05-30T00:14:00-07:00",
+     "start_ts_utc": "2026-05-30T07:14:00+00:00",
      "sport": "cycling", "sub_sport": "road",
      "distance_m": 48230, "duration_s": 6240, "avg_hr": 142,
      "avg_power_w": 215, "training_load": 134, "elevation_gain_m": 612}
@@ -150,34 +159,31 @@ Newest-first activity summaries.
 
 ### `get_activity(activity_id, include_laps=True)`
 
-One activity's full summary + zones + weather. No GPS dump -- call
+One activity's summary and optional laps with recorded units. No GPS dump -- call
 `garmin_query` against `activity_path` if you need the polyline.
 
 - **Example prompt:** "tell me about activity 19284"
 - **Example response (truncated):**
   ```json
   {"activity": {"id": 19284, "sport": "cycling", "distance_m": 48230, ...},
-   "laps": [{"lap_index": 1, "duration_s": 624, "avg_hr": 141}, ...],
-   "hr_zone_minutes": {"z1": 12, "z2": 48, "z3": 30, "z4": 8, "z5": 2},
-   "power_zone_minutes": {"z1": 14, "z2": 41, "z3": 32, "z4": 11, "z5": 4},
-   "weather": {"temp_c": 18.4, "feels_c": 17.1, "wind_ms": 3.2, "humidity_pct": 64}}
+   "laps": [{"lap_index": 1, "distance": 1000, "units": {"distance": "m"}}, ...]}
   ```
 
 ### `activity_intraday(activity_id, metrics=None, grain_seconds=None, target_points=500)`
 
-Per-second telemetry, auto-downsampled. `metrics` defaults to all
-available; `grain_seconds=None` auto-picks by duration (<=2h -> 30s,
+Per-second telemetry, auto-downsampled. `metrics` defaults to heart rate,
+power, cadence, speed and altitude. When the cap requires aggregation,
+`grain_seconds=None` auto-picks by duration (<=2h -> 30s,
 2-6h -> 60s, 6-24h -> 300s, >24h -> 900s). Hard-capped at 500 points
 per metric.
 
 - **Example prompt:** "show the HR and power curve for activity 19284"
 - **Example response (truncated):**
   ```json
-  {"activity_id": 19284, "grain_seconds": 30, "source": "raw",
-   "points": 208, "truncated": false,
-   "metrics": {
-     "heart_rate": [{"ts": "2026-05-30T07:14:00Z", "value": 96}, ...],
-     "power": [{"ts": "2026-05-30T07:14:00Z", "value": 0}, ...]
+  {"activity_id": 19284, "series": {
+     "heart_rate": {"grain_seconds": 30, "source": "raw", "points": 208,
+       "truncated": true, "units": "bpm",
+       "samples": [{"ts": "2026-05-30T00:14:00-07:00", "value": 96}, ...]}
    }}
   ```
 
@@ -204,9 +210,9 @@ Zones: `rest (0-25)`, `low (26-50)`, `medium (51-75)`, `high (76-100)`.
 - **Example response:**
   ```json
   {"metric": "stress", "grain_seconds": 180, "source": "raw",
-   "points": 480, "truncated": false, "units": "stress_score (0-100)",
-   "samples": [{"ts": "2026-05-31T00:00:00Z", "value": 22}, ...],
-   "zone_minutes": {"rest": 612, "low": 480, "medium": 312, "high": 36}}
+   "points": 480, "truncated": false, "units": "0-100",
+   "samples": [{"ts": "2026-05-31T00:00:00-07:00", "value": 22}, ...],
+   "zones_minutes": {"rest": 612, "low": 480, "medium": 312, "high": 36}}
   ```
 
 ### `daily_body_battery(date)`
@@ -216,7 +222,7 @@ Charge/drain curve. Units: `pct (0-100)`.
 `wake_value` is the nearest raw sample within 15 minutes of the recorded
 sleep end, independent of curve smoothing/downsampling. The additive
 `wake` object includes `wake_level`, `sleep_end_ts`, `sample_ts`, and
-`status`; timestamps are explicit UTC. It uses the same matching rules
+`status`; `sleep_end_ts_utc` and `sample_ts_utc` retain the UTC instants. It uses the same matching rules
 as `recovery_metrics`, below.
 
 ### `daily_respiration(date)`
@@ -225,7 +231,8 @@ as `recovery_metrics`, below.
 
 ### `daily_steps_and_intensity(date)`
 
-15-min steps + floors + intensity minutes plus daily totals.
+Daily totals for steps, floors climbed and moderate/vigorous intensity minutes.
+Native step and floor intervals ending at midnight belong to the preceding day.
 
 ### `daily_snapshot(date)`
 
@@ -243,7 +250,7 @@ sleep-end-aligned matching as `daily_body_battery`.
 
 ### `daily_intraday_overlay(date, metrics=None)`
 
-Multi-metric, time-aligned series for cross-correlation. `metrics`
+Multi-metric series for cross-correlation. Align by instant, not array position. `metrics`
 defaults to `[heart_rate, stress, body_battery]`. Each metric is
 independently capped at 500 points.
 
@@ -261,7 +268,7 @@ CTL - ATL). Units: `training_load`.
 - **Example prompt:** "is my fitness increasing?"
 - **Example response (truncated):**
   ```json
-  {"dates": ["2025-12-04", "2025-12-05", ...],
+  {"days": ["2025-12-04", "2025-12-05", ...],
    "ctl": [42.1, 42.4, ...], "atl": [38.2, 41.0, ...],
    "tsb": [3.9, 1.4, ...], "units": "training_load"}
   ```
@@ -312,6 +319,11 @@ warnings, week blocks, workouts, units, and Garmin-export-normalized
 workout data. The agent should show this to the user before calling any
 side-effecting tool.
 
+The evidence window ends on the selected local date. Supply enough
+available weekdays for the requested sessions and choose an event in the
+last plan week or the day immediately after. No workouts are scheduled on
+or after the event.
+
 - **Example prompt:** "Propose an 8-week cycling endurance plan for me
   to review."
 
@@ -321,6 +333,14 @@ Side-effecting creation tool for a reviewed plan. By default it dry-runs
 local artifact creation and Garmin operations. Live Garmin Connect
 writes require `push_to_garmin=true`, `dry_run=false`, `confirm=true`,
 and `[training_plans] garmin_push_enabled = true`.
+
+Check the destination `user_id` and the preview. Edits that leave a stale
+`garmin_export` are rejected. Remove the obsolete export to rebuild from
+reviewed workouts. Executable targets use individual heart-rate zones;
+unsupported targets are reported before upload. An uploaded workout whose
+scheduling failed is returned with `scheduled=false`. Keep the local
+`receipts/` in the configured plan folder: retrying an identical request
+uses the existing remote ID and skips completed operations.
 
 - **Example prompt:** "Create the reviewed plan, dry-run the Garmin push,
   and show me what would be scheduled."
@@ -378,7 +398,7 @@ than the percentage band.
 ### `compare_activities(activity_ids)`
 
 Side-by-side for 2-5 activities including weather context and signed
-deltas (negative = lower than the first id).
+deltas (latest minus earliest, with explicit units).
 
 - **Example prompt:** "compare these three rides side-by-side"
 
@@ -388,16 +408,17 @@ deltas (negative = lower than the first id).
 
 ### `cycling_power_summary(activity_id, ftp_watts=None)`
 
-NP / IF / TSS / zone minutes / peak intervals
-(5s, 30s, 1min, 5min, 20min, 60min). FTP defaults to the FTP recorded
-in `user_profile` at the activity's date.
+NP / IF / TSS / work / peak intervals
+(5s, 30s, 1min, 5min, 20min, 60min). Supply FTP if the current user
+profile does not expose it. Insufficient coverage is reported as null,
+not a zero effort; peaks never join samples across a recording gap.
 
 - **Example prompt:** "how hard was activity 19284 in power terms?"
 
 ### `power_duration_curve(days=90, durations_sec=None, end_date=None)`
 
 Rolling-N-day best power per duration. Default durations:
-`[1, 5, 30, 60, 300, 1200, 3600]`. Output arrays are index-aligned.
+`[5, 30, 60, 300, 1200, 3600]`. Output arrays are index-aligned.
 
 - **Example prompt:** "what's my best 20-min power in the last 90 days?"
 

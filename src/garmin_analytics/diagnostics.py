@@ -31,11 +31,13 @@ import subprocess
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
 from garmin_mcp import configgen
+
+from .timeutil import UTC
 
 __all__ = [
     "REQUIRED_PYTHON",
@@ -66,6 +68,7 @@ STALE_SYNC_DAYS: int = 7
 
 _REQUIRED_IMPORTS: tuple[str, ...] = (
     "garmin_analytics",
+    "garmin_health_data",
     "garmin_mcp",
     "pandas",
     "fastmcp",
@@ -128,16 +131,25 @@ def check_venv(repo_root: Path | None = None) -> Check:
         expected = repo / ".venv" / "Scripts" / "python.exe"
     else:
         expected = repo / ".venv" / "bin" / "python"
-    actual = Path(sys.executable).resolve()
+    actual = Path(sys.executable).absolute()
     if not expected.is_file():
-        return Check("venv", "fail", f"venv not found at {expected}; run scripts\\bootstrap.ps1")
-    if actual == expected.resolve():
+        return Check("venv", "fail", f"venv not found at {expected}; run {_script('bootstrap')}")
+    if (
+        actual.parent.resolve() == expected.parent.resolve()
+        and actual.resolve() == expected.resolve()
+    ):
         return Check("venv", "ok", f"using {actual}")
     return Check(
         "venv",
         "fail",
         f"running {actual}; expected the project venv at {expected}",
     )
+
+
+def _script(name: str) -> str:
+    if platform.system() == "Windows":
+        return f"scripts\\{name}.ps1"
+    return f"./scripts/bash/{name}.sh"
 
 
 def check_imports(modules: Iterable[str] = _REQUIRED_IMPORTS) -> list[Check]:
@@ -206,13 +218,13 @@ def check_warehouse(db_path: Path | None) -> Check:
         return Check(
             "warehouse",
             "warn",
-            "no db_path configured; run scripts\\bootstrap.ps1",
+            f"no db_path configured; run {_script('bootstrap')}",
         )
     if not Path(db_path).is_file():
         return Check(
             "warehouse",
             "warn",
-            f"{db_path} not found; run a sync (scripts\\sync.ps1) to create it",
+            f"{db_path} not found; restore a backup or run {_script('sync')}",
         )
     try:
         uri = f"file:{Path(db_path).as_posix()}?mode=ro"
@@ -229,23 +241,34 @@ def check_warehouse(db_path: Path | None) -> Check:
         return Check(
             "warehouse",
             "warn",
-            f"{db_path} contains no tables; run scripts\\sync.ps1",
+            f"{db_path} contains no tables; run {_script('sync')}",
         )
     return Check("warehouse", "ok", f"{db_path} has {count} tables")
 
 
 def check_oauth_tokens(tokens_root: Path | None = None) -> Check:
-    """Look for at least one Garmin OAuth token under ~/.garminconnect."""
+    """Require an unambiguous account, checking file presence only."""
+    from .config import load_config
+
     root = tokens_root or (Path.home() / ".garminconnect")
+    auth = "garmin auth" if platform.system() == "Windows" else _script("auth")
     if not root.is_dir():
         return Check(
             "oauth",
             "warn",
-            f"{root} does not exist; run `garmin auth` to authenticate",
+            f"{root} does not exist; run `{auth}` to authenticate",
         )
-    token_files = list(root.glob("*/garmin_tokens.json"))
+    user_id = load_config().user.user_id
+    pattern = f"{user_id}/garmin_tokens.json" if user_id is not None else "*/garmin_tokens.json"
+    token_files = [p for p in root.glob(pattern) if p.is_file()]
+    if user_id is None and (
+        len(token_files) > 1 or (token_files and (root / "garmin_tokens.json").is_file())
+    ):
+        return Check(
+            "oauth", "fail", "Multiple Garmin logins found. Set [user].user_id to select one."
+        )
     if not token_files:
-        return Check("oauth", "warn", f"no garmin_tokens.json under {root}")
+        return Check("oauth", "warn", f"no garmin_tokens.json under {root}; run `{auth}`")
     return Check("oauth", "ok", f"found {len(token_files)} token file(s) under {root}")
 
 
@@ -311,6 +334,12 @@ def check_mcp_config_paths(
     resolver = path_resolver or configgen.default_config_path
     results: list[Check] = []
     for client in clients:
+        flags = (
+            f"-Client {client} -Write"
+            if platform.system() == "Windows"
+            else f"--client {client} --write"
+        )
+        install = f"{_script('install-mcp-configs')} {flags}"
         try:
             config_path = resolver(client)
         except ValueError as exc:
@@ -321,7 +350,7 @@ def check_mcp_config_paths(
                 Check(
                     f"mcp:{client}",
                     "warn",
-                    f"no config at {config_path}; run scripts\\install-mcp-configs.ps1 -Client {client} -Write",
+                    f"no config at {config_path}; run {install}",
                 )
             )
             continue
@@ -341,7 +370,7 @@ def check_mcp_config_paths(
                 Check(
                     f"mcp:{client}",
                     "warn",
-                    f"no {name!r} entry in {config_path}; run scripts\\install-mcp-configs.ps1 -Client {client} -Write",
+                    f"no {name!r} entry in {config_path}; run {install}",
                 )
             )
             continue
@@ -533,8 +562,9 @@ def main(argv: list[str] | None = None) -> int:
             db_path = db_path or cfg.db_path
             data_dir = data_dir or cfg.data_dir
             garmin_push_enabled = cfg.training_plans.garmin_push_enabled
-        except Exception:
-            pass
+        except (OSError, ValueError) as exc:
+            print(f"Cannot load warehouse settings: {exc}", file=sys.stderr)
+            return 1
 
     checks = run_all_checks(
         db_path=db_path,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import date
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -37,6 +37,13 @@ class TestAutoGrain:
 
 
 class TestDownsampleSeries:
+    def test_hard_cap_is_not_a_rounding_tolerance(self):
+        start = datetime(2024, 1, 1)
+        rows = [(str(start + timedelta(minutes=2 * i)), i) for i in range(720)]
+        result = downsample_series(rows, target_points=500)
+        assert result.truncated and len(result.rows) == result.points <= 500
+        assert result.rows[-1][1] > 717
+
     def test_returns_input_when_under_target(self):
         rows = [(f"2024-01-01T00:0{i}:00", i) for i in range(5)]
         result = downsample_series(rows, target_points=10)
@@ -46,7 +53,7 @@ class TestDownsampleSeries:
     def test_buckets_when_over_target(self):
         rows = [(f"2024-01-01T00:00:{i:02d}", float(i)) for i in range(60)]
         result = downsample_series(rows, target_points=10)
-        assert result.points <= 11  # rounding tolerance
+        assert result.points <= 10
         assert result.truncated is True
 
     def test_rolling_window_smooths(self):
@@ -78,8 +85,9 @@ class TestReadDailyMetric:
         conn = self._make_db()
         r = read_daily_metric(conn, "heart_rate", date(2024, 6, 15))
         assert r.metric == "heart_rate"
-        assert r.points == 48
-        assert all("2024-06-15" in str(row[0]) for row in r.rows)
+        assert r.points == 35
+        assert r.rows[0][0] == "2024-06-15T07:00:00"
+        assert r.rows[-1][0] == "2024-06-16T01:00:00"
 
     def test_filters_by_user_id(self):
         conn = self._make_db()
@@ -139,6 +147,22 @@ class TestActivityIntraday:
         assert result["heart_rate"].source == "raw"
         assert result["heart_rate"].points > 0
         assert result["power"].points > 0
+
+    def test_requested_grain_and_retained_aliases(self):
+        conn = self._make_db()
+        result = activity_intraday(conn, 1, ["heart_rate"], grain_seconds=60)["heart_rate"]
+        assert result.grain_seconds == 60 and result.points == 10
+        conn.executescript("""
+        CREATE TABLE activity_ts_metric_downsampled (
+            activity_id INTEGER,bucket_ts TEXT,bucket_seconds INTEGER,name TEXT,value REAL,min_value REAL,max_value REAL);
+        INSERT INTO activity_ts_metric_downsampled VALUES
+        (2,'2024-06-15 08:00:00',60,'enhanced_speed',6,4,9),
+        (2,'2024-06-15 08:00:00',60,'enhanced_altitude',100,90,120);
+        """)
+        series = activity_intraday(conn, 2, ["speed", "altitude"])
+        assert series["speed"].rows == [("2024-06-15 08:00:00", 6, 4, 9)]
+        assert series["altitude"].grain_seconds == 60
+        assert series["altitude"].source == "downsampled"
 
     def test_falls_back_to_downsampled(self):
         conn = self._make_db(raw=False, down=True)

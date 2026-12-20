@@ -6,7 +6,8 @@
 Source: [`src/garmin_analytics/backup.py`](../src/garmin_analytics/backup.py).
 CLIs: [`scripts/backup.ps1`](../scripts/backup.ps1) and
 [`scripts/restore.ps1`](../scripts/restore.ps1), or
-[`scripts/bash/backup.sh`](../scripts/bash/backup.sh) on POSIX.
+[`scripts/bash/backup.sh`](../scripts/bash/backup.sh) and
+[`scripts/bash/restore.sh`](../scripts/bash/restore.sh) on POSIX.
 
 ## Why backup matters
 
@@ -28,16 +29,15 @@ desync, and Garmin's own data retention has changed over the years
 | Item | Why |
 | --- | --- |
 | `garmin_data.db` | Canonical normalized data |
-| `garmin_files/storage/` (raw FIT/TCX/JSON) | Offline source-of-truth; allows re-process with `--process-only` later |
-| `garmin_analytics.toml` | Your portable user config |
-| `pyproject.toml` + `mcp-configs/` | Reproduce the environment |
+| `garmin_files/` (raw FIT/TCX/JSON and lifecycle data, excluding locks) | Original data for offline reprocessing |
 | `BACKUP_MANIFEST.json` | Versions, row counts per table, file count + total bytes, SHA-256 of `garmin_data.db`, timestamp, hostname |
 
 **Excluded by default:**
 
 | Item | Why |
 | --- | --- |
-| `~/.garminconnect/<id>/garmin_tokens.json` | OAuth tokens are sensitive. Re-run `garmin auth` on the restore machine. Opt-in flag `--include-tokens` for fully restore-and-go bundles. |
+| `~/.garminconnect/<id>/garmin_tokens.json` | OAuth tokens are sensitive. Re-run `garmin auth` on the restore machine. |
+| `garmin_analytics.toml` and MCP configs | Copy the TOML separately and regenerate client paths on the new device. |
 | `.venv/`, `__pycache__/`, `logs/` | Reproducible from `pyproject.toml`. |
 
 ## How the backup is created safely
@@ -46,19 +46,17 @@ desync, and Garmin's own data retention has changed over the years
    [`sqlite3.Connection.backup()`](https://docs.python.org/3/library/sqlite3.html#sqlite3.Connection.backup)
    to snapshot `garmin_data.db` to a temp file without holding write
    locks. Safe to run concurrently with `garmin extract`.
-2. **Streamed into a temp ZIP.** `ZIP_DEFLATED` level 6. DB compresses
-   ~5×; raw FIT files are already binary and compress modestly
-   (10-30%).
-3. **Manifest written last** (with row counts + SHA-256 of the DB).
-4. **Verify after close.** Runs `zipfile.ZipFile.testzip()` and
-   recomputes the DB's SHA-256 from the ZIP to confirm round-trip.
-5. **Atomic rename.** Writes to
-   `garmin_backup_<UTC-stamp>.zip.tmp`, then renames to final on
-   success. A crash leaves a clearly-named partial file (with `.tmp`
-   or `.failed` suffix) -- never a half-written "good" backup.
-6. **Rotation.** `--keep-last N` (default 10) prunes older backups in
+2. **Local staging.** Build a compressed ZIP with the manifest, snapshot
+   and optional raw files. Allow temporary space for the snapshot and ZIP.
+3. **Verification.** Check member CRCs and stream the database SHA-256
+   from the ZIP. Copy to `garmin_backup_<UTC-stamp>.zip.tmp` at the
+   destination and compare the ZIP hashes before renaming to `.zip`.
+4. **Rotation.** `--keep-last N` (default 10) prunes older backups in
    the same destination matching `garmin_backup_*.zip`. Never touches
-   files that don't match.
+   files that don't match. A DB-only run also retains the last full
+   backup even if it falls outside the window. Missing or empty raw
+   storage fails a full backup before rotation; use `--db-only` explicitly
+   for a database snapshot.
 
 ## CLI usage
 
@@ -80,24 +78,36 @@ Common flags:
 POSIX:
 
 ```bash
+./scripts/bash/backup.sh  # paths.backup_dest and backup.keep_last from TOML
 ./scripts/bash/backup.sh --dest /mnt/backups/garmin --db-only --keep-last 30
 ```
 
+For a separate mount, add `--require-mount /mnt/backups` to prevent
+accidentally writing to local storage if it disappears.
+
 ### Restore
 
+Linux (use `--destination` for a different, empty directory):
+
+```bash
+./scripts/bash/restore.sh --zip /path/to/backup.zip
+```
+
+Windows:
+
 ```powershell
-.\scripts\restore.ps1 -ZipPath "D:\Backups\Garmin\garmin_backup_2025-12-01_080000.zip"
+.\scripts\restore.ps1 -ZipPath "D:\Backups\Garmin\garmin_backup_2025-12-01_080000.zip" -Destination .
 ```
 
 Behavior:
 
-* Prints the manifest summary (table row counts, file count, SHA-256,
-  hostname, timestamp) before doing anything.
-* Refuses to overwrite an existing `garmin_data.db` without `-Force`.
-* Verifies the manifest's SHA-256 against the extracted DB before
-  declaring success.
-* Optional `-Destination <path>` extracts to a custom location
-  (useful for inspecting a backup without overwriting your live DB).
+* Stop all writers. Restore refuses to merge a raw tree or reuse SQLite
+  sidecars. `--force` (`-Force` on Windows) replaces the DB only.
+* Stage privately in the destination. Verify ZIP paths, CRCs, manifest
+  counts/sizes, DB SHA-256 and SQLite `quick_check` before publishing.
+* Ignore old lock files, bundled tokens, settings and unrelated files.
+  Sign in again on the new machine. The live database and raw files
+  are restored, not the manifest.
 
 You can also use `restore.ps1` to inspect a backup without restoring
 by passing a scratch destination:
@@ -107,6 +117,8 @@ by passing a scratch destination:
 ```
 
 ## Scheduled backups
+
+Linux: see [systemd user timers](new-device-setup.md#linux-systemd-user-timers).
 
 ```powershell
 .\scripts\install-backup-task.ps1 -Dest "D:\Backups\Garmin" -Schedule Weekly
@@ -160,21 +172,18 @@ the destination -- the tool does not.
 
 Recommended order (see [new-device-setup.md](new-device-setup.md)):
 
-1. `git clone` + `.\scripts\bootstrap.ps1 -RestoreFrom <zip>`.
-2. Bootstrap calls `restore.ps1` before any sync, so the multi-year DB
-   lands intact.
-3. Bootstrap then runs `garmin auth` so the new machine has its own
-   tokens.
-4. Run `.\scripts\sync.ps1` once to pull anything between the backup
-   timestamp and now.
+1. Clone the repo, copy the TOML and adapt the paths for the device.
+2. Bootstrap with `--restore-from` on Linux or `-RestoreFrom` on Windows.
+3. Sign in locally with `garmin auth` so the new machine has its own tokens.
+4. Run an incremental sync covering the gap since the backup.
 
 ## What if a backup is corrupt?
 
 The verification step catches most issues at write time. If a backup
 fails to write cleanly:
 
-* `garmin_backup_<stamp>.zip.failed` is left in the destination for
-  inspection.
+* A failed destination copy can leave a `.tmp` or `.failed` file;
+  a failed local verification never publishes a ZIP.
 * The log under `<log_dir>\backup.log` and `<log_dir>\backup.log.txt`
   has the detailed error.
 * The next scheduled run will produce a fresh attempt.

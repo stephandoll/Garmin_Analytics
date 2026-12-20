@@ -14,11 +14,12 @@ import urllib.parse
 import urllib.request
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
 from .config import Config, load_config
+from .timeutil import UTC
 
 __all__ = [
     "ForecastFetcher",
@@ -322,32 +323,60 @@ def load_forecast_cache(config: Config | None = None) -> dict[str, dict[str, Any
     }
 
 
+@dataclass(frozen=True)
+class ForecastRefresh(Mapping[str, dict[str, Any]]):
+    forecasts: dict[str, dict[str, Any]]
+    refreshed: int
+    retained: int
+    failures: tuple[str, ...]
+
+    def __getitem__(self, key: str) -> dict[str, Any]:
+        return self.forecasts[key]
+
+    def __iter__(self):
+        return iter(self.forecasts)
+
+    def __len__(self) -> int:
+        return len(self.forecasts)
+
+
 def refresh_stage_forecasts(
     stages: Iterable[ForecastStage],
     *,
     config: Config | None = None,
     fetcher: ForecastFetcher | None = None,
-) -> dict[str, dict[str, Any]]:
+) -> ForecastRefresh:
     cfg = config or load_config()
     path = forecast_cache_path(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
     cache = load_forecast_cache(cfg)
     client = fetcher or OpenMeteoForecastFetcher()
+    failures = []
+    refreshed = retained = 0
     for stage in stages:
+        key = forecast_stage_key(stage)
         try:
             reading = client.fetch(stage)
-        except Exception:
-            # A single stage failing (network/provider error, unexpected payload)
-            # must not abort the whole refresh or crash the dashboard page. Leave
-            # any previously cached value for this stage untouched.
-            continue
-        if reading is not None:
-            cache[forecast_stage_key(stage)] = asdict(reading)
+        except (OSError, ValueError, RuntimeError) as exc:
+            failures.append(f"{stage.title}: {type(exc).__name__}")
+        else:
+            if reading is not None:
+                cache[key] = asdict(reading)
+                refreshed += 1
+                continue
+            failures.append(f"{stage.title}: no data")
+        if key in cache:
+            retained += 1
+    result = ForecastRefresh(cache, refreshed, retained, tuple(failures))
+    if not refreshed:
+        return result
     payload = {
         "updated_at": datetime.now(tz=UTC).isoformat(),
         "provider": "open-meteo",
         "coordinate_precision": _COORD_PRECISION,
         "forecasts": cache,
     }
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-    return cache
+    temp = path.with_suffix(".json.tmp")
+    temp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    temp.replace(path)
+    return result

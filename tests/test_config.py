@@ -39,7 +39,7 @@ def test_defaults_only_when_no_file(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert cfg.training_plans.event_sync_enabled is True
     assert cfg.training_plans.calendar_months_back == 1
     assert cfg.training_plans.calendar_months_ahead == 6
-    assert cfg.training_plans.course_surface_osm_enabled is True
+    assert cfg.training_plans.course_surface_osm_enabled is False
     assert cfg.training_plans.course_surface_osm_radius_m == 30
     # source_path is None when only defaults are used.
     assert cfg.source_path is None
@@ -87,7 +87,7 @@ def test_partial_overrides_keep_other_defaults(tmp_path: Path) -> None:
     assert cfg.training_plans.event_sync_enabled is True
     assert cfg.training_plans.calendar_months_back == 1
     assert cfg.training_plans.calendar_months_ahead == 6
-    assert cfg.training_plans.course_surface_osm_enabled is True
+    assert cfg.training_plans.course_surface_osm_enabled is False
 
 
 def test_rejects_unknown_key(tmp_path: Path) -> None:

@@ -42,6 +42,17 @@ CREATE INDEX IF NOT EXISTS idx_body_battery_user_timestamp
 CREATE INDEX IF NOT EXISTS idx_body_battery_user_ts
     ON body_battery(user_id, ts);
 
+-- Single-account range scans without a user_id predicate.
+CREATE INDEX IF NOT EXISTS idx_heart_rate_timestamp ON heart_rate(timestamp);
+CREATE INDEX IF NOT EXISTS idx_stress_timestamp ON stress(timestamp);
+CREATE INDEX IF NOT EXISTS idx_battery_timestamp ON body_battery(timestamp);
+CREATE INDEX IF NOT EXISTS idx_respiration_timestamp ON respiration(timestamp);
+CREATE INDEX IF NOT EXISTS idx_readiness_timestamp ON training_readiness(timestamp);
+CREATE INDEX IF NOT EXISTS idx_heart_rate_ts ON heart_rate(ts);
+CREATE INDEX IF NOT EXISTS idx_stress_ts ON stress(ts);
+CREATE INDEX IF NOT EXISTS idx_battery_ts ON body_battery(ts);
+CREATE INDEX IF NOT EXISTS idx_respiration_ts ON respiration(ts);
+
 CREATE INDEX IF NOT EXISTS idx_training_load_user_date
     ON training_load(user_id, date);
 

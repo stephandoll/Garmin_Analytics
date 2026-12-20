@@ -7,20 +7,22 @@ import calendar
 import hashlib
 import json
 import math
+import re
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Protocol
 
 from . import db as db_mod
+from .accounts import selected_account, tokenstore_path
 from .config import Config, load_config
 from .course_surface import (
     course_payload_has_surface_info,
     estimate_course_surface_from_osm,
     merge_surface_estimate,
 )
-from .timeutil import local_today
+from .timeutil import UTC, local_today, to_local_day
 
 __all__ = [
     "CalendarEvent",
@@ -206,7 +208,24 @@ _ELEVATION_PROFILE_CONTAINER_KEYS = (
 )
 
 
-def sync_training_plan_calendar(  # noqa: PLR0912, PLR0915 -- orchestration across Garmin APIs, DB, and cache
+class _CalendarRateLimit(Exception):
+    """Abort the entire calendar pull without publishing an incomplete snapshot."""
+
+
+def _check_rate_limit(exc: Exception) -> None:
+    response = getattr(exc, "response", None)
+    if (
+        getattr(response, "status_code", None) == 429
+        or getattr(exc, "code", None) == 429
+        or "TooManyRequests" in type(exc).__name__
+        or re.search(r"\b(?:HTTP(?: Error)?\s*429|429 Too Many Requests)\b", str(exc), re.I)
+    ):
+        retry = getattr(response, "headers", {}).get("Retry-After")
+        hint = f" Retry-After: {retry}." if retry else " Wait before trying again."
+        raise _CalendarRateLimit("Calendar rate limited (HTTP 429)." + hint) from exc
+
+
+def sync_training_plan_calendar(
     *,
     config: Config | None = None,
     client: GarminPlanCalendarClient | None = None,
@@ -218,6 +237,38 @@ def sync_training_plan_calendar(  # noqa: PLR0912, PLR0915 -- orchestration acro
     """Pull scheduled workouts/events and write normalized local artifacts."""
 
     cfg = config or load_config()
+    try:
+        return _sync_calendar(
+            cfg,
+            client=client,
+            start_date=start_date,
+            end_date=end_date,
+            write_cache=write_cache,
+            write_db=write_db,
+        )
+    except _CalendarRateLimit as exc:
+        return _result(
+            status="error",
+            planned_workouts=[],
+            calendar_events=[],
+            training_plans=[],
+            errors=[str(exc)],
+            warnings=[],
+            cache_path=str(cfg.training_plan_calendar_cache_path),
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+
+def _sync_calendar(  # noqa: PLR0912, PLR0915 -- orchestration across Garmin APIs, DB, and cache
+    cfg: Config,
+    *,
+    client: GarminPlanCalendarClient | None,
+    start_date: date | None,
+    end_date: date | None,
+    write_cache: bool,
+    write_db: bool,
+) -> dict[str, Any]:
     if not cfg.training_plans.calendar_sync_enabled:
         return _result(
             status="disabled",
@@ -230,12 +281,13 @@ def sync_training_plan_calendar(  # noqa: PLR0912, PLR0915 -- orchestration acro
         )
 
     today = local_today(cfg)
-    start = start_date or _shift_month(today, -cfg.training_plans.calendar_months_back)
-    start = start.replace(day=1)
+    start = start_date or _shift_month(today, -cfg.training_plans.calendar_months_back).replace(
+        day=1
+    )
     end = end_date or _end_of_month(_shift_month(today, cfg.training_plans.calendar_months_ahead))
 
     if client is None:
-        client, client_error = _build_optional_client()
+        client, client_error = _build_optional_client(cfg)
         if client_error is not None:
             return _result(
                 status="unsupported",
@@ -256,6 +308,7 @@ def sync_training_plan_calendar(  # noqa: PLR0912, PLR0915 -- orchestration acro
     try:
         training_plans = _as_dict_list(client.get_training_plans())
     except Exception as exc:
+        _check_rate_limit(exc)
         errors.append(f"get_training_plans: {type(exc).__name__}: {exc}")
 
     raw_items: list[dict[str, Any]] = []
@@ -267,6 +320,7 @@ def sync_training_plan_calendar(  # noqa: PLR0912, PLR0915 -- orchestration acro
             if cfg.training_plans.event_sync_enabled:
                 raw_events.extend(_extract_calendar_event_items(month_payload))
         except Exception as exc:
+            _check_rate_limit(exc)
             errors.append(f"get_scheduled_workouts({year}, {month}): {type(exc).__name__}: {exc}")
             event_snapshot_complete = False
 
@@ -283,6 +337,7 @@ def sync_training_plan_calendar(  # noqa: PLR0912, PLR0915 -- orchestration acro
                         )
                     )
                 except Exception as exc:
+                    _check_rate_limit(exc)
                     event_snapshot_complete = False
                     errors.append(
                         f"get_all_day_events({cur.isoformat()}): {type(exc).__name__}: {exc}"
@@ -303,13 +358,14 @@ def sync_training_plan_calendar(  # noqa: PLR0912, PLR0915 -- orchestration acro
     planned = _dedupe_planned_workouts(
         workout
         for item in raw_items
-        if (workout := normalize_planned_workout(item, training_plans=training_plans)) is not None
+        if (workout := normalize_planned_workout(item, training_plans=training_plans, config=cfg))
+        is not None
         and start <= date.fromisoformat(workout.date) <= end
     )
     events = _dedupe_calendar_events(
         event
         for item in raw_events
-        if (event := normalize_calendar_event(item)) is not None
+        if (event := normalize_calendar_event(item, config=cfg)) is not None
         and start <= date.fromisoformat(event.date) <= end
     )
 
@@ -355,7 +411,7 @@ def sync_training_plan_calendar(  # noqa: PLR0912, PLR0915 -- orchestration acro
         db_write_status=db_write_status,
         course_detail_count=len(course_details),
     )
-    if write_cache and status in {"ok", "partial"}:
+    if write_cache and status == "ok":
         _write_cache(payload, cfg)
     return payload
 
@@ -364,13 +420,14 @@ def normalize_planned_workout(
     raw: dict[str, Any],
     *,
     training_plans: list[dict[str, Any]] | None = None,
+    config: Config | None = None,
 ) -> PlannedWorkout | None:
     """Normalize one Garmin Connect scheduled-workout payload."""
 
     if _has_explicit_activity_marker(raw) or _looks_like_calendar_event(raw):
         return None
     workout = _nested_dict(raw, "workout") or raw
-    day = _coerce_date(_pick(raw, _DATE_KEYS) or _pick(workout, _DATE_KEYS))
+    day = _coerce_date(_pick(raw, _DATE_KEYS) or _pick(workout, _DATE_KEYS), config)
     if day is None:
         return None
 
@@ -378,7 +435,9 @@ def normalize_planned_workout(
     plan_name = _plan_name_for(plan_id, training_plans or [])
     sport = _coerce_sport(raw) or _coerce_sport(workout)
     title = _to_str(_pick(raw, _TITLE_KEYS) or _pick(workout, _TITLE_KEYS))
-    duration_sec = _coerce_seconds(_pick(raw, _DURATION_KEYS) or _pick(workout, _DURATION_KEYS))
+    duration_sec = _duration_seconds(raw)
+    if duration_sec is None:
+        duration_sec = _duration_seconds(workout)
     distance_m = _coerce_float(_pick(raw, _DISTANCE_KEYS) or _pick(workout, _DISTANCE_KEYS))
     planned_load = _coerce_float(_pick(raw, _LOAD_KEYS) or _pick(workout, _LOAD_KEYS))
     if planned_load is None and duration_sec is not None:
@@ -402,13 +461,15 @@ def normalize_planned_workout(
     )
 
 
-def normalize_calendar_event(raw: dict[str, Any]) -> CalendarEvent | None:
+def normalize_calendar_event(
+    raw: dict[str, Any], *, config: Config | None = None
+) -> CalendarEvent | None:
     """Normalize one Garmin Connect all-day event payload."""
 
     if _has_explicit_workout_marker(raw) or _has_explicit_activity_marker(raw):
         return None
     course = _nested_dict(raw, "course") or _nested_dict(raw, "route") or {}
-    day = _coerce_date(_pick(raw, _DATE_KEYS) or _pick(course, _DATE_KEYS))
+    day = _coerce_date(_pick(raw, _DATE_KEYS) or _pick(course, _DATE_KEYS), config)
     if day is None:
         return None
 
@@ -872,19 +933,22 @@ def _result(
     }
 
 
-def _build_optional_client() -> tuple[GarminPlanCalendarClient | None, str | None]:
+def _build_optional_client(cfg: Config) -> tuple[GarminPlanCalendarClient | None, str | None]:
     try:
         from garminconnect import Garmin  # type: ignore[import-not-found]
     except ImportError as exc:
         return None, f"garminconnect is not installed: {exc}"
 
     try:
-        from .garmin_workouts import _tokenstore_path
-
+        account = selected_account(cfg.db_path, cfg.user.user_id)
+        store = tokenstore_path(account)
+        if account is None or not (store / "garmin_tokens.json").is_file():
+            return None, "Garmin login missing for the selected account"
         client = Garmin()
-        client.login(str(_tokenstore_path()))
+        client.login(str(store))
         return client, None
     except Exception as exc:
+        _check_rate_limit(exc)
         return None, f"Garmin Connect client could not be initialized: {type(exc).__name__}: {exc}"
 
 
@@ -978,6 +1042,7 @@ def _enrich_workout_details(
                 payload = get_workout_by_id(workout_id)
                 cache[workout_id] = payload if isinstance(payload, dict) else None
             except Exception as exc:
+                _check_rate_limit(exc)
                 warnings.append(f"workout {workout_id}: {type(exc).__name__}: {exc}")
                 cache[workout_id] = None
         details = cache[workout_id]
@@ -1006,6 +1071,7 @@ def _enrich_course_details(
                 payload = connectapi(f"/course-service/course/{course_id}")
                 cache[course_id] = payload if isinstance(payload, dict) else None
             except Exception as exc:
+                _check_rate_limit(exc)
                 warnings.append(f"course {course_id}: {type(exc).__name__}: {exc}")
                 cache[course_id] = None
         details = cache[course_id]
@@ -1243,7 +1309,9 @@ def _nested_dict(mapping: dict[str, Any], key: str) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def _coerce_date(value: Any) -> date | None:
+def _coerce_date(value: Any, config: Config | None = None) -> date | None:
+    if isinstance(value, datetime):
+        return to_local_day(value, config) if value.tzinfo else value.date()
     if isinstance(value, date):
         return value
     if not isinstance(value, str):
@@ -1252,7 +1320,8 @@ def _coerce_date(value: Any) -> date | None:
     if not text:
         return None
     try:
-        return date.fromisoformat(text[:10])
+        timestamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return to_local_day(timestamp, config) if timestamp.tzinfo else timestamp.date()
     except ValueError:
         return None
 
@@ -1266,12 +1335,14 @@ def _coerce_float(value: Any) -> float | None:
         return None
 
 
-def _coerce_seconds(value: Any) -> float | None:
-    seconds = _coerce_float(value)
-    if seconds is None:
-        return None
-    # Some Garmin payloads use milliseconds for duration-like fields.
-    return seconds / 1000.0 if seconds > 24 * 3600 else seconds
+def _duration_seconds(item: dict[str, Any]) -> float | None:
+    seconds = _coerce_float(_pick(item, _DURATION_KEYS))
+    if seconds is not None:
+        return seconds
+    ms = _coerce_float(
+        _pick(item, ("duration_ms", "durationMillis", "durationInMillis", "durationMilliseconds"))
+    )
+    return ms / 1000 if ms is not None else None
 
 
 def _to_str(value: Any) -> str | None:
@@ -1304,15 +1375,13 @@ def _extract_elevation_profile(payload: dict[str, Any]) -> list[dict[str, float 
         return max(candidates, key=len)
 
     derived: list[dict[str, float | None]] = []
-    for idx, point in enumerate(_extract_route_points(payload)):
+    for point in _extract_route_points(payload):
         elevation = point.get("elevation_m")
         if elevation is None:
             continue
         derived.append(
             {
-                "distance_m": point.get("distance_m")
-                if point.get("distance_m") is not None
-                else idx,
+                "distance_m": point.get("distance_m"),
                 "elevation_m": elevation,
             }
         )

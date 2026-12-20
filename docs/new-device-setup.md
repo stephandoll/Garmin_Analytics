@@ -50,7 +50,92 @@ If you have a backup from another machine, copy it somewhere local
 first (an external drive, OneDrive, etc.). You'll point bootstrap at
 it in the next step.
 
-## Bootstrap
+## Linux
+
+Run these commands from the checkout. Bash uses `.venv/bin/python` and
+anchors relative paths to the repo, even when a timer launches the script.
+Python 3.12 is recommended; if it is missing and `uv` is available, bootstrap
+can provision it without replacing the system Python. Install from
+`pyproject.toml` rather than installing the Windows lock file as requirements.
+
+For a new warehouse, run `./scripts/bash/bootstrap.sh --clients copilot`
+and follow the terminal prompts. For an **existing warehouse**, instead:
+
+1. Stop any local writers. Start with an unused DB and raw directory. Copy
+   `garmin_analytics.toml` separately into the checkout if you have one
+   (`install -m 600 /path/to/garmin_analytics.toml ./garmin_analytics.toml`
+   on a fresh clone). Replace Windows drive paths in the copy. Keep the
+   SQLite file local, with `garmin_files/` next to it, and set
+   `paths.backup_dest` to a dedicated Linux directory.
+2. Bootstrap with the ZIP. This skips the initial download and does not
+   prompt for credentials. Omit `--clients copilot` to leave client
+   settings alone in non-interactive mode.
+
+   ```bash
+   ./scripts/bash/bootstrap.sh --non-interactive --restore-from /path/to/backup.zip --clients copilot
+   ./scripts/bash/doctor.sh
+   ./scripts/bash/dashboard.sh
+   ```
+
+3. Confirm the dashboard at <http://127.0.0.1:8501>. Restart Copilot CLI
+   to load the merged stdio entry. Missing login and sync status warnings
+   are normal at this point. If a later step fails **after** restore,
+   rerun that step, not the restore.
+4. From a terminal, sign in and run an incremental sync without pruning.
+   Increase `--days` if the gap since the backup is longer. Normal syncs
+   apply `[sync]` retention; the first check below also skips weather and
+   calendar enrichment.
+
+   ```bash
+   ./scripts/bash/auth.sh
+   ./scripts/bash/sync.sh --days 7 --skip-retention --skip-weather --skip-training-plan
+   ./scripts/bash/doctor.sh
+   ```
+
+`--non-interactive --initial-mode skip` also supports installing offline
+without a ZIP. An unattended download requires an existing login.
+For a resumable historical download use `./scripts/bash/backfill.sh --start-year 2018`
+and `--retry-failed /path/to/backfill-failures-....json` to retry just the
+failed chunks. Exit 3 means partial completion. For weather alone use
+`./scripts/bash/weather-backfill.sh --since-days 30`.
+
+### Linux systemd user timers
+
+After a successful manual sync and backup, install daily sync (06:30 local)
+and backup (03:30, Sunday for the default weekly policy). No sudo is needed.
+For a local backup folder:
+
+```bash
+./scripts/bash/backup.sh
+./scripts/bash/install-scheduled-task.sh
+./scripts/bash/install-backup-task.sh
+```
+
+For a mounted backup folder, **replace the backup commands** above with
+the guarded versions below. Set `paths.backup_dest` below the mount.
+Use the actual mount path and service name on your machine. `--after`
+orders the jobs; `--require-mount` refuses to write or rotate on the
+underlying filesystem if the mount is unavailable.
+
+```bash
+./scripts/bash/backup.sh --require-mount "$HOME/OneDrive"
+./scripts/bash/install-backup-task.sh --require-mount "$HOME/OneDrive" --after rclone-onedrive.service
+```
+
+Both installers accept `--install-only` to stage units without enabling
+them. Reinstalling a managed backup job preserves its existing mount check
+and provider ordering unless replaced explicitly. Persistent
+timers catch up when the user manager next runs, typically at login; these
+scripts do not enable lingering. Inspect, start on demand, or disable:
+
+```bash
+systemctl --user list-timers 'garmin-analytics-*'
+journalctl --user -u garmin-analytics-sync.service -u garmin-analytics-backup.service
+systemctl --user start garmin-analytics-backup.service
+systemctl --user disable --now garmin-analytics-{sync,backup}.timer
+```
+
+## Windows bootstrap
 
 The interactive wizard:
 
@@ -101,8 +186,6 @@ The Python wizard then walks you through:
 # Choose which MCP clients to wire (comma list).
 .\scripts\bootstrap.ps1 -Clients copilot,vscode,claude
 ```
-
-POSIX equivalent: `./scripts/bash/bootstrap.sh` -- same flags.
 
 ## Restore-from-backup path
 
@@ -156,7 +239,6 @@ backup/restore reference.
 * OAuth tokens exist at `~/.garminconnect/<id>/`
 * MCP server starts and responds to a `tools/list` request
 * MCP configs in the detected clients reference paths that exist
-* Scheduled tasks (if registered) are enabled
 * `last_sync.json` is fresh
 
 Exit code is 0 only when everything passes. The dashboard's Home page
@@ -194,9 +276,8 @@ Then restart Copilot CLI / VS Code.
 
 Every user-specific choice -- paths, time zone, units, retention,
 backup destination, MCP limits -- lives in `garmin_analytics.toml` at
-the repo root. It's checked into your *own* git fork freely (no
-secrets in it). When you back up, the TOML is included in the ZIP, so
-restoring on a new device picks up the same settings automatically.
+the repo root. Keep this git-ignored file private and copy it separately
+when migrating. The ZIP contains the warehouse, not device settings.
 
 Secrets live separately and are **never** included in the repo or
 default backups:

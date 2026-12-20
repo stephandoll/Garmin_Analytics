@@ -8,7 +8,15 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from garmin_analytics.units import celsius_to, format_distance, format_elevation, format_speed
+from garmin_analytics.timeutil import local_iso
+from garmin_analytics.units import (
+    celsius_to,
+    format_distance,
+    format_elevation,
+    format_speed,
+    meters_to,
+    meters_to_elev,
+)
 from garmin_analytics.weather_forecast import (
     ForecastStage,
     forecast_stage_key,
@@ -36,11 +44,11 @@ mtime = cache_mtime()
 
 
 def _distance_to_user(value_m: float) -> float:
-    return value_m / 1609.344 if cfg.units.distance == "mi" else value_m / 1000.0
+    return meters_to(value_m, cfg.units.distance)
 
 
 def _elevation_to_user(value_m: float) -> float:
-    return value_m * 3.28084 if cfg.units.elevation == "ft" else value_m
+    return meters_to_elev(value_m, cfg.units.elevation)
 
 
 def _fmt_pct(value: Any) -> str:
@@ -125,7 +133,9 @@ def _forecast_rows(stages: list[ForecastStage]) -> list[dict[str, Any]]:
                     if cached.get("wind_speed_ms") is None
                     else format_speed(float(cached["wind_speed_ms"]), cfg)
                 ),
-                "Fetched": str(cached.get("fetched_at") or "not cached"),
+                "Fetched": local_iso(cached["fetched_at"], cfg)
+                if cached.get("fetched_at")
+                else "not cached",
             }
         )
     return rows
@@ -257,7 +267,7 @@ st.subheader("Durability comparison")
 st.plotly_chart(
     tour_durability_chart(
         durability,
-        target_distance_m=float(event_summary.get("distance_m") or 0.0),
+        target_distance_m=float(event_summary.get("total_distance_m") or 0.0),
         distance_to_user_units=_distance_to_user,
         unit_label=cfg.units.distance,
     ),
@@ -280,9 +290,16 @@ else:
     if st.button("Refresh forecast cache", type="primary"):
         try:
             with st.spinner("Fetching conditions from Open-Meteo..."):
-                refresh_stage_forecasts(forecast_stages, config=cfg)
+                result = refresh_stage_forecasts(forecast_stages, config=cfg)
         except Exception as exc:  # surface provider/network errors instead of crashing
             st.error(f"Could not refresh some forecasts: {exc}")
         else:
-            st.success("Forecast cache refreshed.")
+            if result.failures:
+                notify = st.warning if result.refreshed else st.error
+                notify(
+                    f"Updated {result.refreshed} stages; retained {result.retained} previous readings. "
+                    f"Failed: {'; '.join(result.failures)}"
+                )
+            else:
+                st.success(f"Refreshed {result.refreshed} stage forecasts.")
     st.dataframe(_forecast_rows(forecast_stages), hide_index=True, width="stretch")

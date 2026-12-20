@@ -43,6 +43,33 @@ def test_open_read_only_rejects_writes(warehouse_db: Path):
         conn.close()
 
 
+def test_read_before_import_does_not_create_a_warehouse(tmp_path):
+    path = tmp_path / "incoming" / "data.db"
+    with pytest.raises(FileNotFoundError):
+        open_read_only(path)
+    assert not path.parent.exists()
+
+
+def test_readers_refresh_views_after_first_import(tmp_path):
+    path = tmp_path / "data.db"
+    with open_writer(path) as writer:
+        writer.execute("CREATE TABLE activity(id INTEGER, sport TEXT, start_ts TEXT)")
+        writer.execute("INSERT INTO activity VALUES (42,'running','2025-01-01 12:00:00')")
+    reader = open_read_only(path)
+    try:
+        assert reader.execute("SELECT activity_id FROM v_activity").fetchone()[0] == 42
+    finally:
+        reader.close()
+
+
+def test_unscoped_readers_reject_a_mixed_warehouse(tmp_path):
+    path = tmp_path / "data.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript("CREATE TABLE user(user_id INTEGER); INSERT INTO user VALUES(1),(2);")
+    with pytest.raises(ValueError, match="Multiple or mismatched"):
+        open_read_only(path)
+
+
 def test_open_read_only_row_factory(warehouse_db: Path):
     conn = open_read_only(warehouse_db)
     try:

@@ -82,7 +82,19 @@ def ensure_compat_views(conn: sqlite3.Connection) -> None:
     view as a meaningful error.
     """
     with contextlib.suppress(sqlite3.DatabaseError):
-        apply_compat_views(conn)
+        if not conn.execute("PRAGMA query_only").fetchone()[0]:
+            apply_compat_views(conn)
+
+
+def _install_view(conn: sqlite3.Connection, name: str, sql: str) -> None:
+    current = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='view' AND name=?", (name,)
+    ).fetchone()
+    # SQLite omits IF NOT EXISTS when recording the definition.
+    if current and current[0] == sql.replace(" IF NOT EXISTS", "", 1):
+        return
+    conn.execute(f"DROP VIEW IF EXISTS {name}")
+    conn.execute(sql)
 
 
 def apply_compat_views(conn: sqlite3.Connection) -> list[str]:
@@ -94,8 +106,7 @@ def apply_compat_views(conn: sqlite3.Connection) -> list[str]:
     if "activity" in existing:
         sql = _build_v_activity(conn, existing)
         if sql is not None:
-            conn.execute("DROP VIEW IF EXISTS v_activity")
-            conn.execute(sql)
+            _install_view(conn, "v_activity", sql)
             created.append("v_activity")
 
     for metric, table in (
@@ -107,15 +118,13 @@ def apply_compat_views(conn: sqlite3.Connection) -> list[str]:
         if table in existing:
             sql = _build_v_intraday(conn, table, metric)
             if sql is not None:
-                conn.execute(f"DROP VIEW IF EXISTS v_intraday_{metric}")
-                conn.execute(sql)
+                _install_view(conn, f"v_intraday_{metric}", sql)
                 created.append(f"v_intraday_{metric}")
 
     if "activity_ts_metric" in existing:
         sql = _build_v_activity_ts_metric(conn)
         if sql is not None:
-            conn.execute("DROP VIEW IF EXISTS v_activity_ts_metric")
-            conn.execute(sql)
+            _install_view(conn, "v_activity_ts_metric", sql)
             created.append("v_activity_ts_metric")
 
     if "personal_record" in existing:
@@ -123,8 +132,7 @@ def apply_compat_views(conn: sqlite3.Connection) -> list[str]:
         # above, so the personal-record builder can JOIN against it.
         sql = _build_v_personal_record(conn, _existing_objects(conn))
         if sql is not None:
-            conn.execute("DROP VIEW IF EXISTS v_personal_record")
-            conn.execute(sql)
+            _install_view(conn, "v_personal_record", sql)
             created.append("v_personal_record")
 
     conn.commit()
@@ -385,7 +393,7 @@ def _build_v_intraday(conn: sqlite3.Connection, table: str, metric: str) -> str 
     )
 
 
-_EAV_NAME_MAP: dict[str, tuple[str, ...]] = {
+EAV_NAME_MAP: dict[str, tuple[str, ...]] = {
     # canonical wide column -> the EAV `name` values that map to it.
     "heart_rate": ("heart_rate", "heartRate"),
     "power": ("power",),
@@ -420,7 +428,7 @@ def _build_v_activity_ts_metric(conn: sqlite3.Connection) -> str | None:
 
     if eav:
         pivot_parts: list[str] = ["activity_id", f"{ts_col} AS ts"]
-        for canon, name_variants in _EAV_NAME_MAP.items():
+        for canon, name_variants in EAV_NAME_MAP.items():
             when = " OR ".join(f"name = '{n}'" for n in name_variants)
             pivot_parts.append(f"MAX(CASE WHEN {when} THEN value END) AS {canon}")
         return (
@@ -557,8 +565,7 @@ def _build_v_personal_record(conn: sqlite3.Connection, existing: set[str]) -> st
             [
                 "WHEN LOWER(p.label) LIKE '%streak%' THEN 'days'",
                 "WHEN LOWER(p.label) LIKE '%km%' OR LOWER(p.label) LIKE '%mile%' THEN 'sec'",
-                "WHEN LOWER(p.label) LIKE '%longest%' "
-                "OR LOWER(p.label) LIKE '%ascent%' THEN 'm'",
+                "WHEN LOWER(p.label) LIKE '%longest%' OR LOWER(p.label) LIKE '%ascent%' THEN 'm'",
                 "WHEN LOWER(p.label) LIKE '%power%' THEN 'W'",
                 "WHEN LOWER(p.label) LIKE 'steps%' THEN 'count'",
             ]

@@ -41,8 +41,9 @@ def test_powershell_exe_falls_back_to_powershell_when_pwsh_missing(monkeypatch) 
 
 
 @pytest.fixture
-def fake_repo(tmp_path: Path) -> Path:
+def fake_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Build a minimal repo layout the wizard can walk."""
+    monkeypatch.setattr(bootstrap.platform, "system", lambda: "Windows")
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n', encoding="utf-8")
     (tmp_path / "garmin_analytics.toml.example").write_text(
         '[paths]\ndb_path = "./garmin_data.db"\n', encoding="utf-8"
@@ -58,6 +59,14 @@ def fake_repo(tmp_path: Path) -> Path:
     ):
         (scripts / name).write_text("# stub", encoding="utf-8")
     return tmp_path
+
+
+@pytest.fixture
+def linux_repo(fake_repo, monkeypatch):
+    monkeypatch.setattr(bootstrap.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(Path, "home", lambda: fake_repo)
+    monkeypatch.chdir(fake_repo)
+    return fake_repo
 
 
 class _Recorder:
@@ -168,6 +177,39 @@ def test_step_restore_propagates_failure(fake_repo: Path, monkeypatch) -> None:
     result = bootstrap.step_restore_backup(ctx)
     assert result.status == "fail"
     assert "code 5" in result.message
+
+
+def test_linux_offline_restore_skips_login_and_initial_sync(linux_repo):
+    runner = _Recorder()
+    archive = linux_repo / "old machine.zip"
+    ctx = _ctx(linux_repo, runner=runner, restore_from=archive)
+    assert bootstrap.step_restore_backup(ctx).status == "ok"
+    assert bootstrap.step_auth(ctx).status == "warn"
+    assert bootstrap.step_initial_sync(ctx).status == "skip"
+    assert runner.calls == [
+        ["bash", str(linux_repo / "scripts/bash/restore.sh"), "--zip", str(archive)]
+    ]
+
+
+def test_linux_auth_only_prompts_in_interactive_setup(linux_repo):
+    runner = _Recorder()
+    ctx = _ctx(linux_repo, runner=runner)
+    assert bootstrap.step_auth(ctx).status == "fail"
+    assert runner.calls == []
+    ctx = _ctx(linux_repo, runner=runner, non_interactive=False)
+    assert bootstrap.step_auth(ctx).status == "ok"
+    assert runner.calls == [["bash", str(linux_repo / "scripts/bash/auth.sh")]]
+
+
+@pytest.mark.parametrize(
+    ("mode", "command"),
+    [("quick30", ["sync.sh", "--days", "30"]), ("full", ["backfill.sh", "--start-year", "2018"])],
+)
+def test_linux_initial_sync_uses_bash(linux_repo, mode, command):
+    runner = _Recorder()
+    result = bootstrap.step_initial_sync(_ctx(linux_repo, runner=runner, initial_mode=mode))
+    assert result.status == "ok"
+    assert runner.calls == [["bash", str(linux_repo / "scripts/bash" / command[0]), *command[1:]]]
 
 
 # ---------------------------------------------------------------------------
@@ -310,8 +352,7 @@ def test_step_scheduled_skip_when_none_requested(fake_repo: Path) -> None:
     assert result.status == "skip"
 
 
-def test_step_scheduled_sync_only(fake_repo: Path, monkeypatch) -> None:
-    monkeypatch.setattr("os.name", "nt")
+def test_step_scheduled_sync_only(fake_repo: Path) -> None:
     runner = _Recorder([0])
     ctx = _ctx(fake_repo, runner=runner, register_scheduled_sync=True)
     result = bootstrap.step_scheduled_tasks(ctx)
@@ -319,8 +360,7 @@ def test_step_scheduled_sync_only(fake_repo: Path, monkeypatch) -> None:
     assert any("install-scheduled-task.ps1" in arg for arg in runner.calls[0])
 
 
-def test_step_scheduled_backup_requires_dest(fake_repo: Path, monkeypatch) -> None:
-    monkeypatch.setattr("os.name", "nt")
+def test_step_scheduled_backup_requires_dest(fake_repo: Path) -> None:
     runner = _Recorder()
     ctx = _ctx(fake_repo, runner=runner, register_backup_task=True)
     result = bootstrap.step_scheduled_tasks(ctx)
@@ -328,8 +368,7 @@ def test_step_scheduled_backup_requires_dest(fake_repo: Path, monkeypatch) -> No
     assert "BackupDest" in result.message or "no -BackupDest" in result.message
 
 
-def test_step_scheduled_backup_uses_dest(fake_repo: Path, monkeypatch) -> None:
-    monkeypatch.setattr("os.name", "nt")
+def test_step_scheduled_backup_uses_dest(fake_repo: Path) -> None:
     runner = _Recorder([0])
     ctx = _ctx(
         fake_repo,
@@ -343,8 +382,18 @@ def test_step_scheduled_backup_uses_dest(fake_repo: Path, monkeypatch) -> None:
     assert any(str(fake_repo / "backups") in arg for arg in runner.calls[0])
 
 
-def test_step_scheduled_skipped_on_non_windows(fake_repo: Path, monkeypatch) -> None:
-    monkeypatch.setattr("os.name", "posix")
+def test_linux_scheduled_tasks_use_native_installers(linux_repo):
+    runner = _Recorder()
+    ctx = _ctx(linux_repo, runner=runner, register_scheduled_sync=True, register_backup_task=True)
+    assert bootstrap.step_scheduled_tasks(ctx).status == "ok"
+    assert runner.calls == [
+        ["bash", str(linux_repo / f"scripts/bash/{name}.sh")]
+        for name in ("install-scheduled-task", "install-backup-task")
+    ]
+
+
+def test_step_scheduled_skipped_on_mac(fake_repo: Path, monkeypatch) -> None:
+    monkeypatch.setattr(bootstrap.platform, "system", lambda: "Darwin")
     ctx = _ctx(fake_repo, register_scheduled_sync=True, register_backup_task=True)
     result = bootstrap.step_scheduled_tasks(ctx)
     assert result.status == "skip"
@@ -528,7 +577,6 @@ def test_run_wizard_happy_path_runs_all_steps(fake_repo: Path, monkeypatch) -> N
     monkeypatch.setattr(
         diagnostics, "run_all_checks", lambda **_kw: [diagnostics.Check("python", "ok", "ok")]
     )
-    monkeypatch.setattr("os.name", "nt")
     runner = _Recorder([0, 0, 0])  # sync, copilot, vscode
     ctx = _ctx(
         fake_repo,
@@ -545,6 +593,7 @@ def test_run_wizard_happy_path_runs_all_steps(fake_repo: Path, monkeypatch) -> N
         "imports",
         "config",
         "restore",
+        "auth",
         "initial_sync",
         "mcp_clients",
         "scheduled",

@@ -89,7 +89,7 @@ def get_schema_snapshot(config: Config | None = None) -> SchemaSnapshot:
     cached = _CACHE.get(db_path)
     if cached and cached[0] == mtime:
         return cached[1]
-    snapshot = _build_snapshot(db_path, mtime)
+    snapshot = _build_snapshot(db_path, mtime, cfg.user.user_id)
     _CACHE[db_path] = (mtime, snapshot)
     return snapshot
 
@@ -108,10 +108,10 @@ def invalidate_schema_cache() -> None:
     _CACHE.clear()
 
 
-def _build_snapshot(db_path: Path, mtime: float) -> SchemaSnapshot:
+def _build_snapshot(db_path: Path, mtime: float, user_id: int | None = None) -> SchemaSnapshot:
     if not db_path.exists():
         return SchemaSnapshot(db_path=db_path, db_mtime=mtime, tables=())
-    conn = open_read_only(db_path)
+    conn = open_read_only(db_path, user_id=user_id)
     try:
         tables: list[TableInfo] = []
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"):

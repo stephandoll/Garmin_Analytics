@@ -181,22 +181,17 @@ def test_get_activity_exposes_tz_and_hr_zone_columns(sample_conn):
         assert key in a, f"v_activity must expose {key}"
 
 
-def test_get_activity_emits_iso8601_utc_timestamps(sample_conn):
-    """start_ts (and end_ts when present) must be ISO-8601 with explicit offset."""
+def test_get_activity_emits_local_and_utc_timestamps_without_device_offset(sample_conn):
     listing = activity_tools.recent_activities(sample_conn, n=1)
     aid = int(listing["activities"][0]["activity_id"])
     payload = activity_tools.get_activity(sample_conn, aid)
     start_ts = payload["activity"]["start_ts"]
     assert start_ts is not None
-    # Must end with explicit offset (Z or +HH:MM / -HH:MM)
-    assert start_ts.endswith("+00:00") or start_ts.endswith("Z"), (
-        f"start_ts {start_ts!r} must carry an explicit UTC offset"
+    assert start_ts.endswith("-07:00")
+    assert start_ts == payload["activity"]["start_ts_local"]
+    assert datetime.fromisoformat(start_ts) == datetime.fromisoformat(
+        payload["activity"]["start_ts_utc"]
     )
-    # Must round-trip through fromisoformat as tz-aware
-    parsed = datetime.fromisoformat(start_ts.replace("Z", "+00:00"))
-    assert parsed.tzinfo is not None
-    # Without tz columns, there should be no _local key
-    assert "start_ts_local" not in payload["activity"]
 
 
 def test_get_activity_adds_local_timestamps_when_tz_known(sample_conn):
@@ -234,10 +229,10 @@ def test_get_activity_adds_local_timestamps_when_tz_known(sample_conn):
 
     payload = activity_tools.get_activity(sample_conn, 7700001)
     a = payload["activity"]
-    assert a["start_ts"] == "2026-05-30T22:30:51.000000+00:00"
+    assert a["start_ts_utc"] == "2026-05-30T22:30:51+00:00"
     # local re-render via datetime drops zero-µs (canonical Python isoformat)
     assert a["start_ts_local"] == "2026-05-30T15:30:51-07:00"
-    assert a["end_ts"] == "2026-05-31T00:00:51.000000+00:00"
+    assert a["end_ts_utc"] == "2026-05-31T00:00:51+00:00"
     assert a["end_ts_local"] == "2026-05-30T17:00:51-07:00"
     assert a["timezone_offset_hours"] == -7.0
     assert a["time_zone_id"] == 121
@@ -246,26 +241,26 @@ def test_get_activity_adds_local_timestamps_when_tz_known(sample_conn):
 
 def test_annotate_timestamps_helper_handles_edge_cases():
     """_annotate_timestamps must tolerate naive, already-tz-aware, missing, and bad inputs."""
-    # Already has 'Z' suffix → unchanged
+    # All spellings of the same instant must yield the same local time.
     d = {"start_ts": "2026-05-30T22:30:51Z"}
     activity_tools._annotate_timestamps(d)
-    assert d["start_ts"] == "2026-05-30T22:30:51Z"
+    assert d["start_ts"] == "2026-05-30T15:30:51-07:00"
 
-    # Already has +HH:MM offset → unchanged
+    # Explicit UTC offset
     d = {"start_ts": "2026-05-30T22:30:51+00:00"}
     activity_tools._annotate_timestamps(d)
-    assert d["start_ts"] == "2026-05-30T22:30:51+00:00"
+    assert d["start_ts"] == "2026-05-30T15:30:51-07:00"
 
-    # Naive UTC with no tz info → +00:00 added, no _local
+    # Naive UTC without a device offset
     d = {"start_ts": "2026-05-30 22:30:51", "timezone_offset_hours": None}
     activity_tools._annotate_timestamps(d)
-    assert d["start_ts"] == "2026-05-30T22:30:51+00:00"
-    assert "start_ts_local" not in d
+    assert d["start_ts_utc"] == "2026-05-30T22:30:51+00:00"
+    assert d["start_ts"] == d["start_ts_local"]
 
     # Naive UTC + valid offset → both UTC and local emitted
-    d = {"start_ts": "2026-05-30 22:30:51", "timezone_offset_hours": -7.0}
+    d = {"start_ts": "2026-05-30 22:30:51", "timezone_offset_hours": 2.0}
     activity_tools._annotate_timestamps(d)
-    assert d["start_ts"] == "2026-05-30T22:30:51+00:00"
+    assert d["start_ts_utc"] == "2026-05-30T22:30:51+00:00"
     assert d["start_ts_local"] == "2026-05-30T15:30:51-07:00"
 
     # None/empty timestamp is a no-op
@@ -419,7 +414,8 @@ def test_power_duration_curve_returns_bests(sample_conn):
     r = power_tools.power_duration_curve(sample_conn, days=365, end_date="2024-06-30")
     assert len(r["durations_sec"]) == len(r["watts"])
     # at least one duration should have a positive best given the fixture rides
-    assert any(w > 0 for w in r["watts"])
+    assert r["watts"][0] is None  # minute samples cannot establish a five-second best
+    assert any(w > 0 for w in r["watts"] if w is not None)
 
 
 # --- records ---------------------------------------------------------------

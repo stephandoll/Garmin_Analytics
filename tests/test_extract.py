@@ -179,3 +179,16 @@ def test_invalid_arguments_preserve_failure_and_restore_upstream(capsys):
     assert main(["--not-a-real-option"]) == 2
     assert "No such option" in capsys.readouterr().err
     assert upstream_cli.GarminProcessor is original
+
+
+@pytest.mark.parametrize("key", ["failures", "failed_accounts"])
+def test_incomplete_download_stops_before_retention(tmp_path, monkeypatch, capsys, key):
+    def download(**_):
+        return {key: ["offline failure"], "garmin_files": int(key == "failures")}
+
+    monkeypatch.setattr(upstream_cli, "ensure_authenticated", lambda: None)
+    monkeypatch.setattr(upstream_cli, "extract_data", download)
+    monkeypatch.setattr(upstream_cli, "prune_ts_metrics", lambda *a, **kw: pytest.fail("pruned"))
+    assert main(["--db-path", str(tmp_path / "test.db"), "--prune-older-than", "12m"]) == 1
+    assert "retention skipped" in capsys.readouterr().err
+    assert upstream_cli.extract_data is download

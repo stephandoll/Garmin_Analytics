@@ -94,6 +94,7 @@ def _date_label(ts) -> str:
 options = {f"#{a.activity_id} — {_label(a)}": a for a in activities}
 selection = st.selectbox("Target activity", list(options.keys()), index=0)
 target = options[selection]
+target_seconds = target.moving_time_s or target.duration_s
 
 similar = load_similar_activities(
     mtime,
@@ -110,8 +111,8 @@ target_cols[0].metric(
     "Target distance", format_distance(target.distance_m, cfg) if target.distance_m else "—"
 )
 target_cols[1].metric(
-    "Target duration",
-    f"{target.duration_s / 60:.0f} min" if target.duration_s else "—",
+    "Target moving time",
+    f"{target_seconds / 60:.0f} min" if target_seconds else "—",
 )
 target_cols[2].metric(
     "Avg HR",
@@ -220,9 +221,9 @@ rows.append(
         "Sport": target.sport,
         "Distance": format_distance(target.distance_m, cfg) if target.distance_m else "—",
         "ΔDistance": "—",
-        "Duration (min)": f"{target.duration_s / 60:.0f}" if target.duration_s else "—",
+        "Duration (min)": f"{target_seconds / 60:.0f}" if target_seconds else "—",
         "ΔDuration (min)": "—",
-        _RATE_HEADER: _format_rate(target.distance_m, target.duration_s),
+        _RATE_HEADER: _format_rate(target.distance_m, target_seconds),
         _RATE_DELTA_HEADER: "—",
         f"Elev gain ({units.elevation})": "—",
         "Score": "(target)",
@@ -232,7 +233,7 @@ for s in similar:
     if s.id == target.activity_id:
         continue  # don't list the target twice if it matched itself
     distance_delta = s.distance_m - target.distance_m
-    duration_delta = s.moving_time_s - target.duration_s
+    duration_delta = s.moving_time_s - target_seconds
     rows.append(
         {
             "id": s.id,
@@ -244,7 +245,7 @@ for s in similar:
             "ΔDuration (min)": f"{duration_delta / 60:+.1f}" if duration_delta else "—",
             _RATE_HEADER: _format_rate(s.distance_m, s.moving_time_s),
             _RATE_DELTA_HEADER: _format_rate_delta(
-                target.distance_m, target.duration_s, s.distance_m, s.moving_time_s
+                target.distance_m, target_seconds, s.distance_m, s.moving_time_s
             ),
             f"Elev gain ({units.elevation})": (
                 f"{meters_to_elev(s.elevation_gain_m, units.elevation):.0f}"
@@ -265,5 +266,5 @@ st.caption(
     "First row is the **target** activity (Score = '(target)'). Below it are similar "
     "activities ranked by Score (0 = identical, lower is closer). "
     + rate_caption
-    + "Duration delta is signed: negative = shorter than target."
+    + "Rates use moving time, falling back to total when missing. Negative duration delta = shorter."
 )

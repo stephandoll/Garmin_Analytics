@@ -8,7 +8,7 @@
 # Usage:
 #   ./scripts/bash/dashboard.sh [--port 8501] [--no-browser]
 
-set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/common.bash" || exit 2
 
 PORT=8501
 OPEN_BROWSER=1
@@ -39,9 +39,6 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-VENV="$REPO_ROOT/.venv"
 HOME_PY="$REPO_ROOT/src/garmin_dashboard/Home.py"
 
 if [[ ! -f "$HOME_PY" ]]; then
@@ -49,20 +46,17 @@ if [[ ! -f "$HOME_PY" ]]; then
     exit 1
 fi
 
-if [[ ! -d "$VENV" ]]; then
+if [[ ! -x "$VENV_PY" ]]; then
     echo "[dashboard] No virtualenv at $VENV -- creating one now..."
-    python3 -m venv "$VENV"
-    "$VENV/bin/python" -m pip install --upgrade pip
-    "$VENV/bin/python" -m pip install -e "$REPO_ROOT[dashboard]"
+    create_venv
+    "$VENV_PY" -m pip install --upgrade pip
+    "$VENV_PY" -m pip install -e '.[dashboard]'
 fi
-
-# shellcheck disable=SC1091
-source "$VENV/bin/activate"
 
 export PYTHONUNBUFFERED=1
 
 ARGS=(
-    -m streamlit run "$HOME_PY"
+    run "$HOME_PY"
     --server.port "$PORT"
     --server.address 127.0.0.1
     --browser.gatherUsageStats false
@@ -85,4 +79,4 @@ fi
 
 echo "[dashboard] Launching Streamlit on http://127.0.0.1:$PORT"
 echo "[dashboard] Press Ctrl+C to stop."
-exec "$VENV/bin/python" "${ARGS[@]}"
+run_module garmin_dashboard.launcher "${ARGS[@]}"

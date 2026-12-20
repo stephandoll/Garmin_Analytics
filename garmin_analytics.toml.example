@@ -2,13 +2,14 @@
 #
 # Copy to `garmin_analytics.toml` (git-ignored) and edit. Read by every
 # component (sync, dashboard, MCP server, backup, bootstrap, doctor).
-# Backed up inside every ZIP produced by scripts/backup.ps1 so a restore
-# on a new device picks up the same settings.
+# Keep a separate copy for migration; the warehouse ZIP contains data only.
 
 [user]
-# IANA timezone name. Auto-detected at bootstrap via tzlocal; override
-# here if you travel or use a server in another zone.
+# IANA timezone for reporting. Bootstrap detects it when creating a new config.
 timezone = "America/Los_Angeles"
+# Select one Garmin account if multiple accounts have signed in on this machine.
+# Use a separate warehouse and raw directory per account.
+# user_id = 123456
 
 [units]
 distance = "mi"  # "mi" | "km"
@@ -21,8 +22,9 @@ pace = "min/mi"  # "min/mi" | "min/km"
 # All paths may be absolute or relative to the repo root.
 db_path = "./garmin_data.db"
 raw_files_dir = "./garmin_files"
-backup_dest = "D:/Backups/Garmin"  # change to your preferred destination
+backup_dest = "~/Backups/Garmin"  # change to your preferred destination
 log_dir = "./logs"
+insights_html = "./exports/garmin-fitness-insights.html"
 
 [logging]
 level = "INFO"  # DEBUG | INFO | WARNING | ERROR
@@ -81,7 +83,8 @@ calendar_sync_enabled = true
 event_sync_enabled = true
 calendar_months_back = 1
 calendar_months_ahead = 6
-course_surface_osm_enabled = true
+# Opt in to sending precise sampled course coordinates to the Overpass service.
+course_surface_osm_enabled = false
 course_surface_osm_endpoint = "https://overpass-api.de/api/interpreter"
 course_surface_osm_radius_m = 30
 course_surface_osm_timeout_sec = 30

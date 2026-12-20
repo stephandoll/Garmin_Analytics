@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 
 import pytest
 
@@ -14,6 +14,7 @@ from garmin_analytics.queries import (
     list_recent_activities,
     run_select,
 )
+from garmin_analytics.timeutil import UTC
 
 
 def test_run_select_returns_rows(warehouse_config, warehouse_db):

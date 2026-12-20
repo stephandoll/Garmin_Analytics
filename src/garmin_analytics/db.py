@@ -23,12 +23,12 @@ from __future__ import annotations
 import sqlite3
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Final
 
-from .config import Config, load_config
+from .config import Config, ConfigError, load_config
 
 __all__ = [
     "INDEXES_SQL_PATH",
@@ -45,7 +45,7 @@ __all__ = [
 INDEXES_SQL_PATH: Final[Path] = Path(__file__).parent / "db_analytics_indexes.sql"
 
 _INIT_LOCK = threading.Lock()
-_INITIALIZED: set[Path] = set()
+_INITIALIZED: dict[Path, tuple[int, int, int]] = {}
 
 
 def sql_dt(dt: datetime) -> str:
@@ -117,29 +117,56 @@ def apply_analytics_indexes(conn: sqlite3.Connection) -> list[str]:
     return applied
 
 
-def ensure_warehouse_initialized(db_path: Path | str) -> None:
-    """Open the warehouse once with write access to set WAL + indexes.
+def warehouse_version(db_path: Path, conn: sqlite3.Connection) -> tuple[int, int, int]:
+    stat = db_path.stat()
+    return stat.st_dev, stat.st_ino, conn.execute("PRAGMA schema_version").fetchone()[0]
 
-    Cheap on subsequent calls — guarded by a process-local set so we
-    don't re-introspect schema on every connection open.
-    """
+
+def warehouse_owner(conn: sqlite3.Connection, user_id: int | None = None) -> int | None:
+    """Calendar and course rows have no owner key; never mix accounts in one warehouse."""
+    for table in ("user", "user_profile", "activity", "sleep", "training_load", "heart_rate"):
+        if not any(col[1] == "user_id" for col in conn.execute(f'PRAGMA table_info("{table}")')):
+            continue
+        rows = conn.execute(
+            f'SELECT DISTINCT user_id FROM "{table}" WHERE user_id IS NOT NULL LIMIT 2'
+        ).fetchall()
+        for row in rows:
+            owner = int(row[0])
+            if user_id is not None and owner != user_id:
+                raise ConfigError(
+                    "Multiple or mismatched Garmin accounts. Use a separate warehouse per account "
+                    "and set [user].user_id."
+                )
+            user_id = owner
+        if table == "user" and rows:
+            break
+    return user_id
+
+
+def ensure_warehouse_initialized(db_path: Path | str, *, create: bool = False) -> None:
+    """Initialize only existing databases for readers; refresh after a schema change."""
     db_path = Path(db_path)
-    if db_path in _INITIALIZED:
-        return
     with _INIT_LOCK:
+        if create:
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+        elif not db_path.is_file():
+            raise FileNotFoundError(f"Warehouse not found at {db_path}; restore or sync first.")
+        uri = db_path.resolve().as_uri()
         if db_path in _INITIALIZED:
-            return
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(db_path) as conn:
+            with closing(sqlite3.connect(f"{uri}?mode=ro", uri=True)) as reader:
+                if warehouse_version(db_path, reader) == _INITIALIZED[db_path]:
+                    return
+        mode = "rwc" if create else "rw"
+        with closing(sqlite3.connect(f"{uri}?mode={mode}", uri=True)) as conn:
             configure_writer_connection(conn)
             apply_analytics_indexes(conn)
             from .db_compat_views import apply_compat_views
 
             apply_compat_views(conn)
-        _INITIALIZED.add(db_path)
+            _INITIALIZED[db_path] = warehouse_version(db_path, conn)
 
 
-def open_read_only(db_path: Path | str) -> sqlite3.Connection:
+def open_read_only(db_path: Path | str, *, user_id: int | None = None) -> sqlite3.Connection:
     """Open a read-only connection with the standard PRAGMAs.
 
     The returned connection has `query_only=ON` and `row_factory =
@@ -155,10 +182,15 @@ def open_read_only(db_path: Path | str) -> sqlite3.Connection:
     # threading mode is `serialized`, and `query_only=ON` keeps the
     # connection read-only, so concurrent reads from multiple threads
     # are safe.
-    uri = f"file:{db_path.as_posix()}?mode=ro"
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=5.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    _common_pragmas(conn, read_only=True)
+    try:
+        _common_pragmas(conn, read_only=True)
+        warehouse_owner(conn, user_id)
+    except (sqlite3.Error, ValueError):
+        conn.close()
+        raise
     return conn
 
 
@@ -171,7 +203,7 @@ def open_writer(db_path: Path | str) -> sqlite3.Connection:
     `activity_weather`, and analytics-index migrations.
     """
     db_path = Path(db_path)
-    ensure_warehouse_initialized(db_path)
+    ensure_warehouse_initialized(db_path, create=True)
     conn = sqlite3.connect(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
     configure_writer_connection(conn)
@@ -182,7 +214,7 @@ def open_writer(db_path: Path | str) -> sqlite3.Connection:
 def read_only_connection(config: Config | None = None) -> Iterator[sqlite3.Connection]:
     """Context-managed read-only connection for the configured DB."""
     cfg = config or load_config()
-    conn = open_read_only(cfg.db_path)
+    conn = open_read_only(cfg.db_path, user_id=cfg.user.user_id)
     try:
         yield conn
     finally:
