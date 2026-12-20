@@ -13,8 +13,7 @@ Run:
 Set ``GARMIN_ANALYTICS_CONFIG`` to point at a non-default config.
 """
 
-from __future__ import annotations
-
+# Eager annotations keep FastMCP 2.x from rebuilding functions without their keyword defaults.
 import sqlite3
 from collections.abc import Callable
 from datetime import date as date_cls
@@ -49,6 +48,7 @@ class _ConnectionFactory:
     def __init__(self, config: Config | None = None) -> None:
         self._config = config
         self._conn: sqlite3.Connection | None = None
+        self._version: tuple[int, int, int] | None = None
 
     @property
     def config(self) -> Config:
@@ -57,8 +57,12 @@ class _ConnectionFactory:
         return self._config
 
     def get(self) -> sqlite3.Connection:
+        path = self.config.db_path
+        if self._conn is not None and self._version != db_mod.warehouse_version(path, self._conn):
+            self.close()
         if self._conn is None:
-            self._conn = db_mod.open_read_only(self.config.db_path)
+            self._conn = db_mod.open_read_only(path, user_id=self.config.user.user_id)
+            self._version = db_mod.warehouse_version(path, self._conn)
         return self._conn
 
     def close(self) -> None:
@@ -96,12 +100,12 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     def garmin_ping() -> dict[str, Any]:
         """Return ``{ok: true, ts}`` for liveness checks.
 
-        Returns: ``{ok: true, ts: <iso8601 utc>}``.
+        Returns: ``{ok: true, ts: <local ISO timestamp with offset>}``.
         Use when: verifying the MCP server is alive, in a doctor script,
             or as the very first call when troubleshooting.
         Don't use when: you actually need data — this hits no DB.
         """
-        return meta_tools.garmin_ping()
+        return meta_tools.garmin_ping(config=factory.config)
 
     @mcp.tool()
     def garmin_version() -> dict[str, Any]:
@@ -177,7 +181,16 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Don't use when: a dedicated tool exists (``fitness_trend``,
             ``sleep_summary``, etc.) -- those return better-shaped data.
         """
-        return schema_tools.garmin_query(connection_factory(), sql, params, max_rows=max_rows)
+        limits = factory.config.mcp
+        if max_rows < 1:
+            raise ValueError("max_rows must be positive")
+        return schema_tools.garmin_query(
+            connection_factory(),
+            sql,
+            params,
+            max_rows=min(10000, max_rows, limits.max_rows_per_query),
+            timeout_sec=min(30, limits.query_timeout_sec),
+        )
 
     # -- Activities -----------------------------------------------------
     @mcp.tool()
@@ -196,14 +209,16 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             ``find_similar_activities``, etc.).
         Don't use when: you already know the activity_id.
         """
-        return activity_tools.recent_activities(connection_factory(), sport=sport, n=n)
+        return activity_tools.recent_activities(
+            connection_factory(), sport=sport, n=n, config=factory.config
+        )
 
     @mcp.tool()
     def get_activity(activity_id: int, include_laps: bool = True) -> dict[str, Any]:
         """Return one activity's full summary, zones, and (optionally) laps.
 
-        Returns: ``{activity: {...all summary fields...}, laps: [...],
-            hr_zone_minutes, power_zone_minutes, weather}``. No GPS dump --
+        Returns: ``{activity: {start_ts (local ISO), start_ts_utc, units,
+            display, ...}, laps: [...]}``. No GPS dump --
             use ``garmin_query`` against ``activity_path`` if needed.
         Args:
             activity_id: Garmin activity id from ``recent_activities`` or
@@ -215,7 +230,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             ``activity_intraday`` instead.
         """
         return activity_tools.get_activity(
-            connection_factory(), activity_id, include_laps=include_laps
+            connection_factory(), activity_id, include_laps=include_laps, config=factory.config
         )
 
     @mcp.tool()
@@ -227,9 +242,9 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     ) -> dict[str, Any]:
         """Return per-second telemetry for one activity, auto-downsampled.
 
-        Returns: ``{activity_id, grain_seconds (actual), source ('raw'|
-            'downsampled'), points, truncated, metrics: {metric:
-            [{ts, value}, ...]}}``.
+        Returns: ``{activity_id, series: {metric: {grain_seconds, source,
+            points, truncated, units, display_unit, samples}}}``. Timestamps
+            are local ISO with offset; values are raw units, display_value is converted.
         Args:
             activity_id: Garmin activity id.
             metrics: subset of ``[heart_rate, power, cadence, speed,
@@ -251,6 +266,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             metrics=metrics,
             grain_seconds=grain_seconds,
             target_points=target_points,
+            config=factory.config,
         )
 
     # -- Intraday day metrics -------------------------------------------
@@ -267,7 +283,9 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Don't use when: you need multi-day trends -- use
             ``recovery_metrics`` (RHR trend) or ``garmin_query``.
         """
-        return intraday_tools.daily_heart_rate(connection_factory(), _coerce_date(date))
+        return intraday_tools.daily_heart_rate(
+            connection_factory(), _coerce_date(date), config=factory.config
+        )
 
     @mcp.tool()
     def daily_stress(date: str) -> dict[str, Any]:
@@ -285,7 +303,9 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Don't use when: you need multi-day trends -- use
             ``stress_trend``.
         """
-        return intraday_tools.daily_stress(connection_factory(), _coerce_date(date))
+        return intraday_tools.daily_stress(
+            connection_factory(), _coerce_date(date), config=factory.config
+        )
 
     @mcp.tool()
     def daily_body_battery(date: str) -> dict[str, Any]:
@@ -303,7 +323,9 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Don't use when: you only need the wake value -- use
             ``daily_snapshot`` which packages them.
         """
-        return intraday_tools.daily_body_battery(connection_factory(), _coerce_date(date))
+        return intraday_tools.daily_body_battery(
+            connection_factory(), _coerce_date(date), config=factory.config
+        )
 
     @mcp.tool()
     def daily_respiration(date: str) -> dict[str, Any]:
@@ -318,15 +340,16 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Don't use when: the user just wants a single-night summary --
             use ``sleep_summary`` (which includes respiration averages).
         """
-        return intraday_tools.daily_respiration(connection_factory(), _coerce_date(date))
+        return intraday_tools.daily_respiration(
+            connection_factory(), _coerce_date(date), config=factory.config
+        )
 
     @mcp.tool()
     def daily_steps_and_intensity(date: str) -> dict[str, Any]:
-        """Return 15-min steps, floors, and intensity minutes for one day.
+        """Return total steps, floors, and intensity minutes for one day.
 
-        Returns: ``{steps: {grain_seconds: 900, samples}, floors,
-            intensity_minutes, totals: {steps, floors, moderate_minutes,
-            vigorous_minutes}}``.
+        Returns: ``{date, steps, floors_climbed, intensity_minutes_moderate,
+            intensity_minutes_vigorous, units}``. Missing measurements are null.
         Args:
             date: ``YYYY-MM-DD`` in the user's local time zone.
         Use when: showing the user a movement-distribution view of their
@@ -334,7 +357,9 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Don't use when: you need a multi-day step trend -- use
             ``garmin_query`` against the ``steps`` table.
         """
-        return intraday_tools.daily_steps_and_intensity(connection_factory(), _coerce_date(date))
+        return intraday_tools.daily_steps_and_intensity(
+            connection_factory(), _coerce_date(date), config=factory.config
+        )
 
     @mcp.tool()
     def daily_snapshot(date: str) -> dict[str, Any]:
@@ -353,7 +378,9 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Don't use when: the user wants the actual HR/stress curve --
             use ``daily_heart_rate`` / ``daily_stress``.
         """
-        return intraday_tools.daily_snapshot(connection_factory(), _coerce_date(date))
+        return intraday_tools.daily_snapshot(
+            connection_factory(), _coerce_date(date), config=factory.config
+        )
 
     @mcp.tool()
     def daily_intraday_overlay(
@@ -362,7 +389,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     ) -> dict[str, Any]:
         """Return multi-metric aligned intraday series for cross-correlation.
 
-        Returns: ``{date, metrics: {<name>: {grain_seconds, points,
+        Returns: ``{date, series: {<name>: {grain_seconds, points,
             truncated, samples: [{ts, value}]}}, units: {<name>: <str>}}``
             with each metric independently capped at 500 points.
         Args:
@@ -375,7 +402,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             single-metric tools for a smaller payload.
         """
         return intraday_tools.daily_intraday_overlay(
-            connection_factory(), _coerce_date(date), metrics=metrics
+            connection_factory(), _coerce_date(date), metrics=metrics, config=factory.config
         )
 
     # -- Fitness / training ---------------------------------------------
@@ -383,7 +410,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     def fitness_trend(days: int = 180, end_date: str | None = None) -> dict[str, Any]:
         """Return the CTL / ATL / TSB time-series over the last N days.
 
-        Returns: ``{dates: [YYYY-MM-DD], ctl, atl, tsb, units:
+        Returns: ``{days: [YYYY-MM-DD], ctl, atl, tsb, units:
             'training_load'}``. CTL = chronic load (42d EWMA), ATL =
             acute load (7d EWMA), TSB = form (CTL - ATL).
         Args:
@@ -394,15 +421,16 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Don't use when: the user wants a single-day snapshot -- use
             ``training_load_status``.
         """
-        return fitness_tools.fitness_trend(connection_factory(), days=days, end_date=end_date)
+        return fitness_tools.fitness_trend(
+            connection_factory(), days=days, end_date=end_date, config=factory.config
+        )
 
     @mcp.tool()
     def weekly_fitness_summary(weeks: int = 12, end_date: str | None = None) -> dict[str, Any]:
-        """Return weekly distance + duration + load by sport over the last N weeks.
+        """Return weekly distance by sport over the last N weeks.
 
-        Returns: ``{weeks: [{week_start (Monday), sport, distance_m,
-            duration_s, training_load, activity_count}]}`` -- one row per
-            sport per week.
+        Returns: ``{weeks: [{week (Monday), by_sport, total_m, display}], units}``.
+            by_sport contains meters; display uses the configured distance unit.
         Args:
             weeks: 1 .. 104 (default 12). Weeks are Monday-anchored in
                 the user's local time zone.
@@ -413,7 +441,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             ``recent_activities``.
         """
         return fitness_tools.weekly_fitness_summary(
-            connection_factory(), weeks=weeks, end_date=end_date
+            connection_factory(), weeks=weeks, end_date=end_date, config=factory.config
         )
 
     @mcp.tool()
@@ -429,7 +457,9 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             comparisons across weeks/months.
         Don't use when: drilling into one day -- use ``daily_stress``.
         """
-        return fitness_tools.stress_trend(connection_factory(), days=days, end_date=end_date)
+        return fitness_tools.stress_trend(
+            connection_factory(), days=days, end_date=end_date, config=factory.config
+        )
 
     @mcp.tool()
     def training_load_status(end_date: str | None = None) -> dict[str, Any]:
@@ -445,7 +475,9 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             recommending the next training session.
         Don't use when: the user wants a chart -- use ``fitness_trend``.
         """
-        return fitness_tools.training_load_status(connection_factory(), end_date=end_date)
+        return fitness_tools.training_load_status(
+            connection_factory(), end_date=end_date, config=factory.config
+        )
 
     @mcp.tool()
     def training_recommendation_context(
@@ -468,12 +500,13 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             use ``fitness_trend`` or ``weekly_fitness_summary``.
         """
         return fitness_tools.training_recommendation_context(
-            connection_factory(), days=days, end_date=end_date
+            connection_factory(), days=days, end_date=end_date, config=factory.config
         )
 
     @mcp.tool()
     def propose_training_plan(
         goal: str,
+        *,
         sport: str = "auto",
         start_date: str | None = None,
         weeks: int = 8,
@@ -501,7 +534,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             long_day: Optional preferred long-workout weekday.
             experience_level: ``beginner``, ``intermediate``, or
                 ``advanced`` guidance for default volume.
-            event_date: Optional local target event date.
+            event_date: Local event date in the final week or immediately after the plan.
             event_distance_m: Optional target event distance in meters.
             constraints: Optional user constraints such as travel or injury.
             evidence_days: Recent evidence window, clamped to 7 .. 90 days.
@@ -532,6 +565,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     @mcp.tool()
     def create_training_plan(
         plan: dict[str, Any],
+        *,
         create_local: bool = True,
         push_to_garmin: bool = False,
         dry_run: bool | None = None,
@@ -584,7 +618,9 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Don't use when: drilling into one night's stage timeline --
             use ``garmin_query`` against ``sleep_level``.
         """
-        return recovery_tools.sleep_summary(connection_factory(), days=days, end_date=end_date)
+        return recovery_tools.sleep_summary(
+            connection_factory(), days=days, end_date=end_date, config=factory.config
+        )
 
     @mcp.tool()
     def recovery_metrics(days: int = 30, end_date: str | None = None) -> dict[str, Any]:
@@ -605,12 +641,15 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Don't use when: drilling into one specific night -- use
             ``sleep_summary`` or ``garmin_query``.
         """
-        return recovery_tools.recovery_metrics(connection_factory(), days=days, end_date=end_date)
+        return recovery_tools.recovery_metrics(
+            connection_factory(), days=days, end_date=end_date, config=factory.config
+        )
 
     # -- Similarity / comparison ----------------------------------------
     @mcp.tool()
     def find_similar_activities(
         activity_id: int,
+        *,
         distance_pct: float = 0.10,
         elevation_pct: float = 0.25,
         duration_pct: float = 0.15,
@@ -619,7 +658,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     ) -> dict[str, Any]:
         """Return activities similar to ``activity_id``, ranked best-first.
 
-        Returns: ``{target_activity: {...}, similar: [{id, sport,
+        Returns: ``{target_activity_id, matches: [{id, sport,
             sub_sport, start_ts, distance_m, elevation_gain_m,
             moving_time_s, family, score}]}`` where lower score = closer.
         Args:
@@ -647,16 +686,15 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             duration_pct=duration_pct,
             max_results=max_results,
             match_on_family=match_on_family,
+            config=factory.config,
         )
 
     @mcp.tool()
     def compare_activities(activity_ids: list[int]) -> dict[str, Any]:
         """Return side-by-side summaries (+ weather context) for 2-5 activities.
 
-        Returns: ``{activities: [{id, summary, weather, deltas_vs_first:
-            {distance_m, duration_s, avg_hr, avg_power_w, avg_pace_s_per_km}}]}``
-            -- deltas are signed and computed against the first id in
-            the list.
+        Returns: ``{activities: [{id, units, display, weather, ...}], deltas}``
+            -- signed latest minus earliest, with explicit units.
         Args:
             activity_ids: list of 2-5 activity ids (typically the target
                 + a few results from ``find_similar_activities``).
@@ -665,21 +703,20 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Don't use when: only one activity is involved -- use
             ``get_activity``.
         """
-        return similarity_tools.compare_activities(connection_factory(), activity_ids)
+        return similarity_tools.compare_activities(
+            connection_factory(), activity_ids, config=factory.config
+        )
 
     # -- Power ----------------------------------------------------------
     @mcp.tool()
     def cycling_power_summary(activity_id: int, ftp_watts: int | None = None) -> dict[str, Any]:
-        """Return NP / IF / TSS / power-zone distribution / peak intervals for one ride.
+        """Return NP / IF / TSS / peak intervals for one ride.
 
-        Returns: ``{activity_id, np_watts, if_, tss, ftp_watts_used,
-            zone_minutes: {z1..z7}, peaks: {'5s', '30s', '1min', '5min',
-            '20min', '60min'} (watts)}``.
+        Returns: ``{activity_id, normalized_power, intensity_factor, tss,
+            ftp_watts, peaks, units}``. Insufficient coverage yields null.
         Args:
             activity_id: cycling activity id with recorded power.
-            ftp_watts: override FTP; None uses the user_profile FTP at
-                the activity's date (preferred -- accounts for FTP
-                history).
+            ftp_watts: override FTP; None uses the current profile FTP if present.
         Use when: "how hard was this ride?", interval analysis,
             or computing TSS for load math.
         Don't use when: the activity has no power data -- check via
@@ -697,14 +734,13 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     ) -> dict[str, Any]:
         """Return the rolling-N-day best power for each duration.
 
-        Returns: ``{window_days, durations_sec, best_watts: [int],
-            best_activity_ids: [int], units: 'watts'}`` -- arrays aligned
-            by index so ``best_watts[i]`` corresponds to
+        Returns: ``{window_days, durations_sec, watts, best_activity_id_by_duration,
+            units: 'W'}``. Null means no qualifying effort. ``watts[i]`` corresponds to
             ``durations_sec[i]``.
         Args:
             days: 7 .. 365 (default 90).
             durations_sec: list of durations in seconds; default
-                ``[1, 5, 30, 60, 300, 1200, 3600]``.
+                ``[5, 30, 60, 300, 1200, 3600]``.
             end_date: ``YYYY-MM-DD`` anchor; None = today.
         Use when: "what's my 20-min best?", FTP testing context, or
             comparing PDC across windows.
@@ -716,6 +752,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             days=days,
             durations_sec=durations_sec,
             end_date=end_date,
+            config=factory.config,
         )
 
     # -- Records --------------------------------------------------------
@@ -734,7 +771,9 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Don't use when: the user wants a per-activity ranking that
             isn't a PR -- use ``garmin_query``.
         """
-        return records_tools.list_personal_records(connection_factory(), sport=sport)
+        return records_tools.list_personal_records(
+            connection_factory(), sport=sport, config=factory.config
+        )
 
     # Attach the factory so tests can introspect / close it.
     mcp._garmin_factory = factory  # type: ignore[attr-defined]

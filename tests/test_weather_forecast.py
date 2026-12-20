@@ -200,3 +200,13 @@ def test_refresh_skips_failed_stage(tmp_path: Path):
 
     assert forecast_stage_key(good) in cache
     assert forecast_stage_key(bad) not in cache
+    assert cache.refreshed == 1 and len(cache.failures) == 1
+    before = forecast_cache_path(cfg).read_bytes()
+
+    class Unavailable:
+        def fetch(self, stage):
+            return None
+
+    failed = refresh_stage_forecasts([good], config=cfg, fetcher=Unavailable())
+    assert failed.refreshed == 0 and failed.retained == 1 and len(failed.failures) == 1
+    assert forecast_cache_path(cfg).read_bytes() == before

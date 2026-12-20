@@ -17,6 +17,8 @@ if ($Limit -gt 0) { $args += @("--limit", $Limit) }
 Push-Location $repoRoot
 try {
   & $pythonExe @args
+  $rc = $LASTEXITCODE
 } finally {
   Pop-Location
 }
+exit $rc

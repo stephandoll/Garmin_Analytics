@@ -59,7 +59,7 @@ col2.metric(
     _fmt(_avg([r.avg_stress for r in rollups]), places=0),
 )
 col3.metric(
-    "Avg body battery (7d)",
+    "Avg wake body battery (7d)",
     _fmt(_avg([r.body_battery_wake for r in rollups]), places=0),
 )
 col4.metric(
@@ -115,7 +115,9 @@ if any(r.sleep_score or r.avg_stress or r.body_battery_wake for r in rollups):
             "Sleep score": "—" if r.sleep_score is None else f"{r.sleep_score:.0f}",
             "Sleep (h)": "—" if r.sleep_hours is None else f"{r.sleep_hours:.1f}",
             "Avg stress": "—" if r.avg_stress is None else f"{r.avg_stress:.0f}",
-            "Body battery": ("—" if r.body_battery_wake is None else f"{r.body_battery_wake:.0f}"),
+            "Wake body battery": (
+                "—" if r.body_battery_wake is None else f"{r.body_battery_wake:.0f}"
+            ),
             "Resting HR": "—" if r.resting_hr is None else f"{r.resting_hr:.0f}",
         }
         for r in rollups

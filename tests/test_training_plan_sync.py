@@ -418,13 +418,36 @@ def test_sync_uses_nested_course_detail_summary_for_event_metrics(tmp_path: Path
     assert events[0]["elevation_gain_m"] == 56
 
 
+def test_rate_limit_stops_remaining_calls_and_preserves_cache(tmp_path):
+    cfg = Config(repo_root=tmp_path)
+    cache = cfg.training_plan_calendar_cache_path
+    cache.parent.mkdir()
+    cache.write_text('{"status":"previous"}')
+    calls = []
+
+    class Limited(_FakePlanClient):
+        def get_all_day_events(self, cdate):
+            calls.append(cdate)
+            raise RuntimeError("HTTP 429")
+
+    result = sync_training_plan_calendar(
+        config=cfg, client=Limited(), start_date=date(2026, 4, 5), end_date=date(2026, 4, 30)
+    )
+    assert calls == ["2026-04-05"]
+    assert result["status"] == "error" and "429" in result["errors"][0]
+    assert not cfg.db_path.exists()
+    assert json.loads(cache.read_text()) == {"status": "previous"}
+
+
 def test_sync_adds_osm_surface_when_garmin_course_lacks_it(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cfg = Config(
         paths=PathsConfig(db_path=str(tmp_path / "garmin_data.db")),
-        training_plans=TrainingPlansConfig(output_dir=str(tmp_path / "plans")),
+        training_plans=TrainingPlansConfig(
+            output_dir=str(tmp_path / "plans"), course_surface_osm_enabled=True
+        ),
     )
 
     def fake_estimate(*_args: Any, **_kwargs: Any) -> SurfaceEstimate:

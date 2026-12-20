@@ -26,13 +26,19 @@ The MCP layer wraps these reads and *also* enforces an absolute
 
 from __future__ import annotations
 
+import math
 import sqlite3
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from itertools import groupby, pairwise
+from statistics import median
 from typing import Final, Literal
 
+from .config import Config
 from .db import sql_dt
-from .timeutil import local_day_utc_window_naive, to_local_day
+from .db_compat_views import EAV_NAME_MAP
+from .timeutil import local_day_utc_window_naive, parse_instant, to_local_day, user_tz
 
 __all__ = [
     "DAY_METRIC_TABLES",
@@ -41,8 +47,10 @@ __all__ = [
     "activity_intraday",
     "auto_grain_for_range",
     "downsample_series",
+    "metric_days",
     "read_daily_metric",
     "read_metric_window",
+    "stress_zone_minutes",
 ]
 
 
@@ -98,8 +106,9 @@ def read_daily_metric(
     day: date | datetime,
     *,
     user_id: int | None = None,
-    target_points: int = 500,
+    target_points: int | None = 500,
     rolling_window: int = 1,
+    config: Config | None = None,
 ) -> IntradayResult:
     """Return one day's worth of an intraday health metric.
 
@@ -117,43 +126,16 @@ def read_daily_metric(
     rolling_window:
         Number of samples for the trailing rolling mean (1 = no smoothing).
     """
-    if metric not in DAY_METRIC_TABLES:
-        raise ValueError(f"unknown intraday metric: {metric}")
-    table, value_col = DAY_METRIC_TABLES[metric]
-
-    if not _conn_has_view_or_create(conn, table):
-        raise IntradayUnavailable(f"warehouse has no '{table}' table")
-
-    if isinstance(day, datetime):
-        day_d = to_local_day(day)
-        start_utc, end_utc = local_day_utc_window_naive(day_d)
-        return read_metric_window(
-            conn,
-            metric,
-            start_utc,
-            end_utc,
-            user_id=user_id,
-            target_points=target_points,
-            rolling_window=rolling_window,
-        )
-
-    day_d = day
-    start = sql_dt(datetime.combine(day_d, datetime.min.time()))
-    end = sql_dt(datetime.combine(day_d + timedelta(days=1), datetime.min.time()))
-
-    sql = f'SELECT ts, "{value_col}" FROM "{table}" WHERE ts >= ? AND ts < ? '
-    params: list = [start, end]
-    info = list(conn.execute(f'PRAGMA table_info("{table}")'))
-    columns = {row[1].lower() for row in info}
-    if user_id is not None and "user_id" in columns:
-        sql += "AND user_id = ? "
-        params.append(user_id)
-    sql += "ORDER BY ts ASC"
-
-    rows = list(conn.execute(sql, params))
-    raw = [(r[0], r[1]) for r in rows if r[1] is not None]
-    return _shape_series(
-        raw, metric=metric, target_points=target_points, rolling_window=rolling_window, source="raw"
+    local_date = to_local_day(day, config) if isinstance(day, datetime) else day
+    start, end = local_day_utc_window_naive(local_date, config)
+    return read_metric_window(
+        conn,
+        metric,
+        start,
+        end,
+        user_id=user_id,
+        target_points=target_points,
+        rolling_window=rolling_window,
     )
 
 
@@ -164,7 +146,7 @@ def read_metric_window(
     end_utc: datetime,
     *,
     user_id: int | None = None,
-    target_points: int = 500,
+    target_points: int | None = 500,
     rolling_window: int = 1,
 ) -> IntradayResult:
     """Return an intraday health metric for an explicit ``[start, end)`` UTC window.
@@ -184,8 +166,18 @@ def read_metric_window(
     if not _conn_has_view_or_create(conn, table):
         raise IntradayUnavailable(f"warehouse has no '{table}' table")
 
-    sql = f'SELECT ts, "{value_col}" FROM "{table}" WHERE ts >= ? AND ts < ? '
-    params: list = [sql_dt(start_utc), sql_dt(end_utc)]
+    # Bare timestamp bounds use the index. The second check also handles legacy
+    # ISO timestamps with a T separator and explicit offsets at the edges.
+    sql = (
+        f'SELECT ts, "{value_col}" FROM "{table}" WHERE ts >= ? AND ts < ? '
+        "AND datetime(ts) >= datetime(?) AND datetime(ts) < datetime(?) "
+    )
+    params: list = [
+        (start_utc.date() - timedelta(days=1)).isoformat(),
+        (end_utc.date() + timedelta(days=2)).isoformat(),
+        sql_dt(start_utc),
+        sql_dt(end_utc),
+    ]
     info = list(conn.execute(f'PRAGMA table_info("{table}")'))
     columns = {row[1].lower() for row in info}
     if user_id is not None and "user_id" in columns:
@@ -193,11 +185,56 @@ def read_metric_window(
         params.append(user_id)
     sql += "ORDER BY ts ASC"
 
-    rows = list(conn.execute(sql, params))
-    raw = [(r[0], r[1]) for r in rows if r[1] is not None]
+    raw = [(r[0], r[1]) for r in conn.execute(sql, params) if r[1] is not None]
     return _shape_series(
-        raw, metric=metric, target_points=target_points, rolling_window=rolling_window, source="raw"
+        raw,
+        metric=metric,
+        target_points=len(raw) if target_points is None else target_points,
+        rolling_window=rolling_window,
+        source="raw",
     )
+
+
+def metric_days(
+    conn: sqlite3.Connection,
+    metric: str,
+    start: date,
+    end: date,
+    *,
+    config: Config | None = None,
+    user_id: int | None = None,
+) -> dict[date, list[tuple]]:
+    """Group one indexed range read by local day, without smoothing."""
+    start_utc, _ = local_day_utc_window_naive(start, config)
+    _, end_utc = local_day_utc_window_naive(end, config)
+    try:
+        result = read_metric_window(
+            conn, metric, start_utc, end_utc, user_id=user_id, target_points=None
+        )
+    except IntradayUnavailable:
+        return {}
+    zone = user_tz(config)
+    groups: dict[date, list[tuple]] = defaultdict(list)
+    for ts, value in result.rows:
+        groups[parse_instant(ts).astimezone(zone).date()].append((ts, value))
+    return dict(groups)
+
+
+def stress_zone_minutes(rows: list[tuple]) -> dict[str, float]:
+    """Estimate coverage at the observed cadence, without filling recording gaps."""
+    bands = {"rest": 0.0, "low": 0.0, "medium": 0.0, "high": 0.0}
+    times = [parse_instant(ts) for ts, _ in rows]
+    gaps = [(b - a).total_seconds() for a, b in pairwise(times)]
+    regular = [gap for gap in gaps if 0 < gap <= 1200]
+    cadence = median(regular) if regular else 180.0
+    for (_, value), gap in zip(rows, [*gaps, cadence], strict=True):
+        if value is None or not 0 <= value <= 100:
+            continue
+        band = (
+            "rest" if value <= 25 else "low" if value <= 50 else "medium" if value <= 75 else "high"
+        )
+        bands[band] += max(0, min(gap, cadence)) / 60.0
+    return {band: round(minutes, 1) for band, minutes in bands.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -222,6 +259,11 @@ def activity_intraday(
     """
     if not metrics:
         raise ValueError("at least one metric is required")
+    unknown = set(metrics) - EAV_NAME_MAP.keys()
+    if unknown:
+        raise ValueError(f"Unknown activity metrics: {sorted(unknown)}")
+    if grain_seconds is not None and grain_seconds <= 0:
+        raise ValueError("grain_seconds must be positive")
 
     has_raw_base = _conn_has_table(conn, "activity_ts_metric")
     if has_raw_base:
@@ -233,15 +275,23 @@ def activity_intraday(
             "neither activity_ts_metric nor activity_ts_metric_downsampled exists"
         )
 
-    use_down = prefer_downsampled and has_down
-    if not use_down and has_raw:
-        rows = _read_activity_rows(conn, "activity_ts_metric", activity_id, metrics)
-        if not rows and has_down:
-            use_down = True
-        if rows or not has_down:
-            return _shape_activity_rows(rows, metrics, target_points, source="raw")
-    rows = _read_activity_rows(conn, "activity_ts_metric_downsampled", activity_id, metrics)
-    return _shape_activity_rows(rows, metrics, target_points, source="downsampled")
+    sources = [("activity_ts_metric", has_raw), ("activity_ts_metric_downsampled", has_down)]
+    if prefer_downsampled:
+        sources.reverse()
+    result: dict[str, IntradayResult] = {}
+    for table, available in sources:
+        if not available:
+            continue
+        needed = [m for m in metrics if m not in result or not result[m].rows]
+        if not needed:
+            break
+        rows = _read_activity_rows(conn, table, activity_id, needed)
+        if rows:
+            source = "raw" if table == "activity_ts_metric" else "downsampled"
+            result.update(_shape_activity_rows(rows, needed, target_points, source, grain_seconds))
+    for metric in metrics:
+        result.setdefault(metric, IntradayResult(metric, 0, "raw", 0, False, []))
+    return result
 
 
 def _read_activity_rows(
@@ -272,8 +322,19 @@ def _read_activity_rows(
     if "name" in cols:
         ts_col = "bucket_ts" if "bucket_ts" in cols else ("ts" if "ts" in cols else "timestamp")
         select_metric_exprs = []
+        if "bucket_seconds" in cols:
+            select_metric_exprs.append("MAX(bucket_seconds) AS bucket_seconds")
         for m in metrics:
-            select_metric_exprs.append(f"MAX(CASE WHEN name = '{m}' THEN value END) AS \"{m}\"")
+            names = ", ".join(f"'{name}'" for name in EAV_NAME_MAP[m])
+            for column, agg, suffix in (
+                ("value", "MAX", ""),
+                ("min_value", "MIN", "_min"),
+                ("max_value", "MAX", "_max"),
+            ):
+                if column in cols:
+                    select_metric_exprs.append(
+                        f'{agg}(CASE WHEN name IN ({names}) THEN {column} END) AS "{m}{suffix}"'
+                    )
         sql = (
             f'SELECT "{ts_col}" AS ts, {", ".join(select_metric_exprs)} '
             f'FROM "{table}" WHERE activity_id = ? GROUP BY "{ts_col}" ORDER BY "{ts_col}" ASC'
@@ -301,36 +362,45 @@ def _shape_series(
     metric: str,
     target_points: int,
     rolling_window: int,
-    source: str,
+    source: Literal["raw", "downsampled"],
+    grain_seconds: int | None = None,
+    native_seconds: int | None = None,
 ) -> IntradayResult:
     target_points = max(1, int(target_points))
-    if len(raw) <= target_points:
+    native = native_seconds or _estimate_grain_seconds(raw)
+    if not raw or (len(raw) <= target_points and grain_seconds is None):
         rows = _apply_rolling(raw, window=rolling_window)
         return IntradayResult(
             metric=metric,
-            grain_seconds=_estimate_grain_seconds(rows),
-            source=source,  # type: ignore[arg-type]
+            grain_seconds=native,
+            source=source,
             points=len(rows),
             truncated=False,
             rows=rows,
         )
-    # Bucket-average down to target_points.
-    bucket_size = max(1, len(raw) // target_points)
+    first = parse_instant(raw[0][0])
+    elapsed = (parse_instant(raw[-1][0]) - first).total_seconds()
+    width = max(1, native_seconds or 0, grain_seconds or 0, math.floor(elapsed / target_points) + 1)
+
+    def bucket(row: tuple) -> int:
+        return int((parse_instant(row[0]) - first).total_seconds() // width)
+
     bucketed: list[tuple] = []
-    for start in range(0, len(raw), bucket_size):
-        chunk = raw[start : start + bucket_size]
-        if not chunk:
-            continue
-        avg = sum(float(v) for _, v in chunk) / len(chunk)
+    for _, group in groupby(raw, key=bucket):
+        chunk = list(group)
+        avg = sum(float(r[1]) for r in chunk) / len(chunk)
         ts = chunk[len(chunk) // 2][0]
-        bucketed.append((ts, avg))
+        if len(chunk[0]) >= 4:
+            bucketed.append((ts, avg, min(r[2] for r in chunk), max(r[3] for r in chunk)))
+        else:
+            bucketed.append((ts, avg))
     bucketed = _apply_rolling(bucketed, window=rolling_window)
     return IntradayResult(
         metric=metric,
-        grain_seconds=_estimate_grain_seconds(bucketed),
-        source="rolling",
+        grain_seconds=max(width, native) if len(bucketed) == len(raw) else width,
+        source=source,
         points=len(bucketed),
-        truncated=True,
+        truncated=len(bucketed) < len(raw),
         rows=bucketed,
     )
 
@@ -339,9 +409,18 @@ def _shape_activity_rows(
     rows: list[sqlite3.Row],
     metrics: list[str],
     target_points: int,
-    source: str,
+    source: Literal["raw", "downsampled"],
+    grain_seconds: int | None,
 ) -> dict[str, IntradayResult]:
     out: dict[str, IntradayResult] = {}
+    keys = set(rows[0].keys())
+    native = (
+        int(rows[0]["bucket_seconds"])
+        if "bucket_seconds" in keys and rows[0]["bucket_seconds"]
+        else None
+    )
+    if grain_seconds is None and source == "raw" and len(rows) > target_points:
+        grain_seconds = auto_grain_for_range(parse_instant(rows[0][0]), parse_instant(rows[-1][0]))
     for m in metrics:
         series: list[tuple] = []
         for r in rows:
@@ -352,9 +431,26 @@ def _shape_activity_rows(
                 val = None
             if val is None:
                 continue
-            series.append((ts, float(val)))
+            if f"{m}_min" in keys and f"{m}_max" in keys:
+                lo, hi = r[f"{m}_min"], r[f"{m}_max"]
+                series.append(
+                    (
+                        ts,
+                        float(val),
+                        float(lo if lo is not None else val),
+                        float(hi if hi is not None else val),
+                    )
+                )
+            else:
+                series.append((ts, float(val)))
         out[m] = _shape_series(
-            series, metric=m, target_points=target_points, rolling_window=1, source=source
+            series,
+            metric=m,
+            target_points=target_points,
+            rolling_window=1,
+            source=source,
+            grain_seconds=grain_seconds,
+            native_seconds=native,
         )
     return out
 
@@ -389,9 +485,8 @@ def _estimate_grain_seconds(rows: list[tuple]) -> int:
     if len(rows) < 2:
         return 0
     try:
-        t0 = datetime.fromisoformat(str(rows[0][0]))
-        t1 = datetime.fromisoformat(str(rows[1][0]))
-        return max(1, int((t1 - t0).total_seconds()))
+        times = [parse_instant(row[0]) for row in rows[:100]]
+        return max(1, int(median((b - a).total_seconds() for a, b in pairwise(times))))
     except (TypeError, ValueError):
         return 0
 

@@ -104,7 +104,7 @@ You can also turn off the family filter:
 results = find_similar_activities(
     conn,
     activity_id=1234,
-    match_on_family=False,   # rare; use only when you know why
+    match_on_family=False,  # rare; use only when you know why
 )
 ```
 

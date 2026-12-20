@@ -21,19 +21,23 @@ pass ``week_start="sunday"`` for users who prefer it.
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, tzinfo
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Final, Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from .config import Config, load_config
 
 __all__ = [
+    "UTC",
     "WeekStart",
     "day_range",
     "ensure_aware",
     "iter_days",
     "local_day_utc_window_naive",
+    "local_iso",
     "local_today",
+    "localize_fields",
+    "parse_instant",
     "to_local",
     "to_local_day",
     "user_tz",
@@ -43,17 +47,43 @@ __all__ = [
 
 WeekStart = Literal["monday", "sunday"]
 
+UTC = timezone.utc
 _UTC: Final[ZoneInfo] = ZoneInfo("UTC")
 
 
 def user_tz(config: Config | None = None) -> ZoneInfo:
     """Return the user's configured local timezone as a :class:`ZoneInfo`."""
     cfg = config or load_config()
-    name = cfg.user.timezone
-    try:
-        return ZoneInfo(name)
-    except ZoneInfoNotFoundError as exc:
-        raise ValueError(f"Invalid timezone in [user] timezone: {name!r}") from exc
+    return ZoneInfo(cfg.user.timezone)
+
+
+def parse_instant(value: str | datetime) -> datetime:
+    """Interpret naive warehouse timestamps as UTC and respect existing offsets."""
+    ts = (
+        value
+        if isinstance(value, datetime)
+        else datetime.fromisoformat(value.replace("Z", "+00:00"))
+    )
+    return ensure_aware(ts).astimezone(UTC)
+
+
+def local_iso(value: str | datetime, config: Config | None = None) -> str:
+    return parse_instant(value).astimezone(user_tz(config)).isoformat()
+
+
+def localize_fields(row: dict, config: Config | None, *fields: str) -> dict:
+    """Present instants in local time; keep explicit UTC values for machine consumers."""
+    for field in fields:
+        raw = row.get(field)
+        if raw is None:
+            continue
+        try:
+            utc = parse_instant(raw)
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError(f"Invalid warehouse timestamp in {field}") from exc
+        row[field + "_utc"] = utc.isoformat()
+        row[field] = local_iso(utc, config)
+    return row
 
 
 def ensure_aware(ts: datetime, assume: tzinfo | None = None) -> datetime:

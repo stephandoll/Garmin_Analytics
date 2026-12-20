@@ -189,6 +189,7 @@ _ACTIVITY_COLUMNS: Final[tuple[str, ...]] = (
     "distance",
     "elevation_gain",
     "moving_time",
+    "duration",
 )
 
 
@@ -239,6 +240,8 @@ def _row_to_dict(row, cols) -> dict:
     out: dict = {}
     for i, c in enumerate(cols):
         out[c] = row[i]
+    if not out.get("moving_time"):
+        out["moving_time"] = out.get("duration")
     return out
 
 

@@ -75,19 +75,17 @@ def _cmd_backup(args: argparse.Namespace) -> int:
 
 
 def _cmd_restore(args: argparse.Namespace) -> int:
+    cfg = load_config()
     if args.destination:
         destination = Path(args.destination).expanduser()
-        db_name = "garmin_data.db"
     else:
-        cfg = load_config()
         cfg.validate_extraction_paths()
         destination = cfg.data_dir
-        db_name = cfg.db_path.name
     manifest = restore_backup(
         Path(args.zip).expanduser(),
         destination=destination,
         force=args.force,
-        db_name=db_name,
+        db_name=cfg.db_path.name,
     )
     print(f"[restore] verified backup created {manifest.created_utc}; restored to {destination}")
     print(f"[restore] db_sha256={manifest.db_sha256[:16]}…")

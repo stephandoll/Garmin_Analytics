@@ -7,13 +7,14 @@ from datetime import timedelta
 from typing import Any
 
 from garmin_analytics.config import Config
+from garmin_analytics.db import warehouse_owner
 from garmin_analytics.garmin_workouts import GarminWorkoutClient
 from garmin_analytics.garmin_workouts import push_training_plan_to_garmin as _push_to_garmin
 from garmin_analytics.timeutil import local_today
 from garmin_analytics.training_plans import create_local_plan_artifact
 from garmin_analytics.training_plans import propose_training_plan as _propose_training_plan
 
-from . import activity_tools, fitness_tools, meta_tools
+from . import fitness_tools, meta_tools
 
 __all__ = [
     "create_training_plan",
@@ -126,14 +127,12 @@ def _training_plan_evidence(
     days: int,
     end_date: str | None,
 ) -> dict[str, Any]:
+    owner = warehouse_owner(conn, config.user.user_id)
     evidence = fitness_tools.training_recommendation_context(
-        conn, days=min(days, 30), end_date=end_date
+        conn, days=days, end_date=end_date, user_id=owner, config=config
     )
-    recent = activity_tools.recent_activities(conn, n=50)
-    zones = meta_tools.get_current_zones(conn, config=config)
-    evidence["activities"] = recent.get("activities", evidence.get("activities", []))
-    evidence["activity_count"] = recent.get("count", evidence.get("activity_count", 0))
-    evidence["zones"] = zones
+    evidence["user_id"] = owner
+    evidence["zones"] = meta_tools.get_current_zones(conn, config=config, user_id=owner)
     return evidence
 
 

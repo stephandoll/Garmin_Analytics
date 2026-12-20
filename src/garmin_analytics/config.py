@@ -33,6 +33,7 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 from typing import Any, Literal, TypeVar, cast, get_args, get_origin, get_type_hints
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -73,6 +74,15 @@ class ConfigError(ValueError):
 @dataclass(frozen=True, slots=True)
 class UserConfig:
     timezone: str = "America/Los_Angeles"
+    user_id: int | None = None
+
+    def __post_init__(self) -> None:
+        try:
+            ZoneInfo(self.timezone)
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise ConfigError(f"Invalid timezone in [user] timezone: {self.timezone!r}") from exc
+        if self.user_id is not None and (type(self.user_id) is not int or self.user_id <= 0):
+            raise ConfigError("[user].user_id must be a positive integer")
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +100,7 @@ class PathsConfig:
     raw_files_dir: str = "./garmin_files"
     backup_dest: str = "~/Backups/Garmin"
     log_dir: str = "./logs"
+    insights_html: str = "./exports/garmin-fitness-insights.html"
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +161,10 @@ class McpConfig:
     max_points_per_series: int = 500
     query_timeout_sec: int = 30
 
+    def __post_init__(self) -> None:
+        if min(self.max_rows_per_query, self.max_points_per_series, self.query_timeout_sec) < 1:
+            raise ConfigError("MCP query and series limits must be positive")
+
 
 @dataclass(frozen=True, slots=True)
 class TrainingPlansConfig:
@@ -160,7 +175,7 @@ class TrainingPlansConfig:
     event_sync_enabled: bool = True
     calendar_months_back: int = 1
     calendar_months_ahead: int = 6
-    course_surface_osm_enabled: bool = True
+    course_surface_osm_enabled: bool = False
     course_surface_osm_endpoint: str = "https://overpass-api.de/api/interpreter"
     course_surface_osm_radius_m: int = 30
     course_surface_osm_timeout_sec: int = 30
@@ -233,7 +248,8 @@ class Config:
 
     @property
     def training_plans_output_dir(self) -> Path:
-        return self.resolve(self.training_plans.output_dir)
+        root = self.resolve(self.training_plans.output_dir)
+        return root / str(self.user.user_id) if self.user.user_id is not None else root
 
     @property
     def training_plan_calendar_cache_path(self) -> Path:

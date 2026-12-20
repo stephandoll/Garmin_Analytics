@@ -198,6 +198,18 @@ backup schedule). Ships as
 `garmin_analytics.toml.example`; `bootstrap.ps1` copies it in place
 and walks you through customizing it.
 
+Dates, weeks and display times follow `[user].timezone`, not the host
+clock or a watch's recorded UTC offset. Dashboard and MCP display values
+use the individual `[units]` preferences; storage remains UTC and SI.
+Use one warehouse and sibling `garmin_files/` directory per account.
+If multiple accounts are signed in, set the numeric `[user].user_id`
+in the matching local TOML. Mixed-account warehouses are rejected rather
+than silently merging health data or choosing a workout destination.
+
+`scripts/weekly_insights.py pull-data --end-date YYYY-MM-DD` uses the
+two complete local weeks preceding the anchor. Set `paths.insights_html`
+to an existing insights HTML document before using `write-entry`.
+
 Training-plan proposals work without Garmin writes. To let MCP create
 or schedule reviewed plan workouts in Garmin Connect, explicitly opt in:
 
@@ -224,6 +236,11 @@ Secrets live separately:
 * The weather backfill sends a rounded start lat/long to Open-Meteo --
   not the GPS trace, not anything that uniquely identifies you. Set
   `[weather] enabled = false` in `garmin_analytics.toml` to disable.
+* Automatic course surface lookup is **off by default**. Enabling
+  `[training_plans] course_surface_osm_enabled = true` sends sampled
+  course midpoints at seven decimal places to the configured Overpass
+  service for routes without surface data. This is separate from weather.
+  Existing explicit settings are preserved; review yours before syncing.
 * Backups will contain potentially sensitive personal data (HR, GPS,
   body composition, cycle tracking). Choose a destination that is
   local-only or end-to-end encrypted.
@@ -267,8 +284,8 @@ For anything else: run `scripts\doctor.ps1` and read
 
 ## Contributing
 
-* `pytest -q` runs the full suite (uses a synthetic fixture DB, no
-  Garmin credentials needed).
+* `pytest -q -m "not needs_network"` runs the offline CI suite with
+  synthetic data. Live provider tests are marked `needs_network`.
 * `ruff check src tests scripts` for lint.
 * The MCP tool docstring convention is enforced by a guard test --
   if you add a tool, your docstring must have `Returns:`, `Use when:`,

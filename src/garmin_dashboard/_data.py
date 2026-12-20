@@ -15,12 +15,13 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from statistics import fmean
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
@@ -33,7 +34,7 @@ from garmin_analytics.intraday import (
     DAY_METRIC_TABLES,
     IntradayResult,
     IntradayUnavailable,
-    read_daily_metric,
+    metric_days,
     read_metric_window,
 )
 from garmin_analytics.metrics import (
@@ -44,12 +45,17 @@ from garmin_analytics.metrics import (
     training_load_series,
     weekly_distance_by_sport,
 )
-from garmin_analytics.metrics import (
-    power_duration_curve as compute_power_duration_curve,
-)
 from garmin_analytics.performance_trends import activity_performance_points
+from garmin_analytics.power import read_power_stream
+from garmin_analytics.recovery import body_battery_wakes, readiness_history, resting_hr_trend
 from garmin_analytics.similarity import SimilarActivity, Tolerance, find_similar_activities
 from garmin_analytics.sport_taxonomy import classify
+from garmin_analytics.timeutil import (
+    local_day_utc_window_naive,
+    local_iso,
+    to_local,
+    user_tz,
+)
 from garmin_analytics.training_plan_sync import (
     load_cached_plan_calendar,
     load_calendar_events_from_db,
@@ -159,12 +165,8 @@ def _conn_cache_key(cfg: Config | None = None) -> float:
 
 
 def local_tz(cfg: Config | None = None) -> ZoneInfo | timezone:
-    """Return the user's configured timezone, falling back to UTC if invalid."""
-    name = (cfg or get_config()).user.timezone
-    try:
-        return ZoneInfo(name)
-    except ZoneInfoNotFoundError:
-        return timezone.utc
+    """Return the same validated timezone used by MCP."""
+    return user_tz(cfg or get_config())
 
 
 def local_today(cfg: Config | None = None) -> date:
@@ -174,12 +176,7 @@ def local_today(cfg: Config | None = None) -> date:
 
 def local_day_to_utc_window(day: date, cfg: Config | None = None) -> tuple[datetime, datetime]:
     """Return the ``[start, end)`` UTC datetimes that cover one local calendar day."""
-    tz = local_tz(cfg)
-    start_local = datetime.combine(day, datetime.min.time()).replace(tzinfo=tz)
-    end_local = start_local + timedelta(days=1)
-    start_utc = start_local.astimezone(timezone.utc).replace(tzinfo=None)
-    end_utc = end_local.astimezone(timezone.utc).replace(tzinfo=None)
-    return start_utc, end_utc
+    return local_day_utc_window_naive(day, cfg or get_config())
 
 
 def activity_timestamp_local_date(value: Any, cfg: Config | None = None) -> date | None:
@@ -214,6 +211,7 @@ class ActivityRow:
     avg_hr: float | None
     avg_power: float | None
     training_load: float | None
+    moving_time_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -324,12 +322,13 @@ def _row_to_activity(row: sqlite3.Row, cols: set[str]) -> ActivityRow:
         activity_id=int(row["activity_id"]),
         sport=str(row["sport"] or "unknown"),
         sub_sport=str(row["sub_sport"]) if "sub_sport" in cols and row["sub_sport"] else None,
-        start_ts=start_ts,
+        start_ts=to_local(start_ts, get_config()),
         distance_m=float(row["distance"] or 0.0) if "distance" in cols else 0.0,
         duration_s=float(row["duration"] or 0.0) if "duration" in cols else 0.0,
         avg_hr=_f("avg_hr"),
         avg_power=_f("avg_power"),
         training_load=_f("training_load"),
+        moving_time_s=_f("moving_time"),
     )
 
 
@@ -355,7 +354,15 @@ def load_activities(
             "sport",
             "start_ts",
         ]
-        for opt in ("sub_sport", "distance", "duration", "avg_hr", "avg_power", "training_load"):
+        for opt in (
+            "sub_sport",
+            "distance",
+            "duration",
+            "moving_time",
+            "avg_hr",
+            "avg_power",
+            "training_load",
+        ):
             if opt in cols:
                 select_cols.append(opt)
         sql = f"SELECT {', '.join(select_cols)} FROM v_activity"
@@ -421,15 +428,18 @@ def load_activity_date_bounds(
 # ---------------------------------------------------------------------------
 
 
-@st.cache_data(show_spinner=False)
 def load_ctl_atl_tsb(mtime: float, *, days: int = 180) -> TrainingLoadSeries:
     cfg = get_config()
-    end = local_today(cfg)
+    return _load_ctl_window(mtime, days, local_today(cfg), cfg)
+
+
+@st.cache_data(show_spinner=False)
+def _load_ctl_window(mtime: float, days: int, end: date, cfg: Config) -> TrainingLoadSeries:
     start = end - timedelta(days=days - 1)
     if not _db_path(cfg).exists():
         return TrainingLoadSeries((), (), (), ())
     with db_mod.read_only_connection(cfg) as conn:
-        return training_load_series(conn, start=start, end=end)
+        return training_load_series(conn, start=start, end=end, config=cfg)
 
 
 @st.cache_data(show_spinner=False)
@@ -440,11 +450,11 @@ def load_weekly_volume(
 ) -> pd.DataFrame:
     cfg = get_config()
     end = local_today(cfg)
-    start = end - timedelta(weeks=weeks)
+    start = _week_start(end) - timedelta(weeks=weeks - 1)
     if not _db_path(cfg).exists():
         return pd.DataFrame(columns=["week", "sport", "distance_m"])
     with db_mod.read_only_connection(cfg) as conn:
-        data = weekly_distance_by_sport(conn, start=start, end=end)
+        data = weekly_distance_by_sport(conn, start=start, end=end, config=cfg)
     if not data:
         return pd.DataFrame(columns=["week", "sport", "distance_m"])
     return pd.DataFrame(
@@ -475,6 +485,7 @@ _PERFORMANCE_COLUMNS = [
     "adjusted_speed_mps",
     "weather_adjusted_speed_mps",
     "efficiency_factor",
+    "efficiency_unit",
     "smoothed_speed_mps",
     "smoothed_adjusted_speed_mps",
     "smoothed_weather_adjusted_speed_mps",
@@ -623,38 +634,29 @@ def load_peak_power_curve(
             _, end_utc = local_day_to_utc_window(today, cfg)
             activity_rows = conn.execute(
                 """
-                SELECT activity_id
+                SELECT activity_id,sport,sub_sport
                 FROM v_activity
-                WHERE LOWER(COALESCE(sport, '')) LIKE '%cycl%'
-                  AND datetime(start_ts) >= datetime(?)
+                WHERE datetime(start_ts) >= datetime(?)
                   AND datetime(start_ts) < datetime(?)
                 """,
                 (sql_dt(start_utc), sql_dt(end_utc)),
             ).fetchall()
-            bests = [0.0 for _ in durations_sec]
+            bests: list[float | None] = [None for _ in durations_sec]
             best_ids: list[int | None] = [None for _ in durations_sec]
             for row in activity_rows:
-                aid = int(row["activity_id"])
-                samples = [
-                    float(r["power"])
-                    for r in conn.execute(
-                        "SELECT power FROM v_activity_ts_metric "
-                        "WHERE activity_id = ? AND power IS NOT NULL ORDER BY ts",
-                        (aid,),
-                    )
-                ]
-                if not samples:
+                if classify(row["sport"], row["sub_sport"]).base_sport != "cycling":
                     continue
-                curve = compute_power_duration_curve(samples, durations_sec=durations_sec)
-                for idx, watts in enumerate(curve.watts):
-                    if watts > bests[idx]:
+                aid = int(row["activity_id"])
+                for idx, watts in enumerate(read_power_stream(conn, aid).peaks(durations_sec)):
+                    best = bests[idx]
+                    if watts is not None and (best is None or watts > best):
                         bests[idx] = float(watts)
                         best_ids[idx] = aid
             out.extend(
                 {
                     "window_days": window,
                     "duration_sec": duration,
-                    "watts": round(watts, 1),
+                    "watts": round(watts, 1) if watts is not None else None,
                     "activity_id": best_ids[idx],
                 }
                 for idx, (duration, watts) in enumerate(zip(durations_sec, bests, strict=True))
@@ -748,7 +750,7 @@ def load_training_risk(
         return pd.DataFrame(columns=columns)
     today = local_today(cfg)
     start = _week_start(today) - timedelta(weeks=weeks - 1)
-    end = _week_start(today) + timedelta(days=6)
+    end = today
     with db_mod.read_only_connection(cfg) as conn:
         if not _has_table(conn, "v_activity"):
             return pd.DataFrame(columns=columns)
@@ -779,16 +781,16 @@ def load_training_risk(
     prev_load: float | None = None
     cur = start
     while cur <= end:
-        week_days = [cur + timedelta(days=i) for i in range(7)]
+        week_days = [cur + timedelta(days=i) for i in range(min(7, (end - cur).days + 1))]
         loads = [daily.get(day, 0.0) for day in week_days]
         weekly_load = sum(loads)
-        mean_load = weekly_load / 7.0
-        variance = sum((value - mean_load) ** 2 for value in loads) / 7.0
+        mean_load = weekly_load / len(loads)
+        variance = sum((value - mean_load) ** 2 for value in loads) / len(loads)
         std = variance**0.5
         monotony = mean_load / std if std > 0 else None
         ramp_pct = (
             None
-            if not prev_load or prev_load <= 0
+            if len(loads) < 7 or not prev_load or prev_load <= 0
             else 100.0 * (weekly_load - prev_load) / prev_load
         )
         out.append(
@@ -861,6 +863,8 @@ def load_yoy_cumulative(
     for year in range(start_year, today.year + 1):
         dist = hours = elev = 0.0
         max_day = 366 if date(year, 12, 31).strftime("%j") == "366" else 365
+        if year == today.year:
+            max_day = today.timetuple().tm_yday
         for doy in range(1, max_day + 1):
             vals = by_day.get((year, doy))
             if vals:
@@ -960,21 +964,7 @@ def _sport_icon(sport: str) -> str:
 
 
 def _activity_local_date(row: sqlite3.Row, cfg: Config) -> date | None:
-    dt = _parse_ts(row["start_ts"])
-    if dt is None:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    try:
-        offset = row["timezone_offset_hours"]
-    except (IndexError, KeyError):
-        offset = None
-    if offset is not None:
-        try:
-            return dt.astimezone(timezone(timedelta(hours=float(offset)))).date()
-        except (TypeError, ValueError, OverflowError):
-            pass
-    return dt.astimezone(local_tz(cfg)).date()
+    return activity_timestamp_local_date(row["start_ts"], cfg)
 
 
 def _garmin_zone_minutes(row: sqlite3.Row) -> tuple[float, float, float, float, float] | None:
@@ -1117,29 +1107,18 @@ def _load_training_readiness_history(
     start: date,
     end: date,
 ) -> dict[date, float]:
-    if not _has_table(conn, "training_readiness"):
-        return {}
-    cols = _table_columns(conn, "training_readiness")
-    score_col = next(
-        (c for c in ("score", "training_readiness", "readiness_score") if c in cols), None
-    )
-    date_col = next((c for c in ("date", "day", "timestamp", "ts") if c in cols), None)
-    if score_col is None or date_col is None:
-        return {}
-    rows = conn.execute(
-        f'SELECT "{date_col}", "{score_col}" FROM training_readiness '
-        f'WHERE date("{date_col}") >= ? AND date("{date_col}") <= ?',
-        (start.isoformat(), end.isoformat()),
-    ).fetchall()
     out: dict[date, float] = {}
-    for raw_day, score in rows:
-        if score is None:
-            continue
-        try:
-            day = date.fromisoformat(str(raw_day)[:10])
-        except (TypeError, ValueError):
-            continue
-        out[day] = float(score)
+    for day, row in readiness_history(conn, start, end, config=get_config()).items():
+        score = next(
+            (
+                row[c]
+                for c in ("score", "training_readiness", "readiness_score")
+                if row.get(c) is not None
+            ),
+            None,
+        )
+        if score is not None:
+            out[day] = float(score)
     return out
 
 
@@ -1195,6 +1174,7 @@ def _accumulate_zone_activities(
     cfg: Config,
     activities: list[sqlite3.Row],
     pick: list[str],
+    *,
     rows_by_week: dict[date, dict[str, Any]],
     sport_filter: set[str] | None,
 ) -> None:
@@ -1282,12 +1262,12 @@ def _load_zone_recovery_inputs(
     start: date,
     end: date,
 ) -> dict[str, Any]:
-    tls = training_load_series(conn, start=start, end=end)
+    tls = training_load_series(conn, start=start, end=end, config=get_config())
     return {
         "sleep": _load_sleep_recovery_history(conn, start, end),
-        "stress": _bulk_daily_avg(conn, "v_intraday_stress", "value", start, end),
-        "body_batt": _bulk_daily_min(conn, "v_intraday_body_battery", "level", start, end),
-        "rhr": _bulk_daily_min(conn, "v_intraday_heart_rate", "value", start, end),
+        "stress": _daily_rollup(conn, "stress", start, end, fmean),
+        "body_batt": _daily_rollup(conn, "body_battery", start, end, min),
+        "rhr": _recorded_rhr(conn, start, end),
         "readiness": _load_training_readiness_history(conn, start, end),
         "load_by_day": {
             d: {"ctl": ctl, "atl": atl, "tsb": tsb}
@@ -1351,9 +1331,8 @@ def _zone_recovery_window(
     end_day = end_date or local_today(cfg)
     last_week = _week_start(end_day)
     first_week = last_week - timedelta(weeks=max(1, weeks) - 1)
-    last_day = last_week + timedelta(days=6)
     weeks_list = [first_week + timedelta(weeks=i) for i in range(max(1, weeks))]
-    return first_week, last_day, weeks_list
+    return first_week, end_day, weeks_list
 
 
 def _week_list(start_week: date, end_week: date) -> list[date]:
@@ -1523,7 +1502,7 @@ def _future_event_blocks(
             if current:
                 blocks.append(current)
             current = []
-        current.extend(sorted(by_day[day], key=lambda r: str(r.get("title") or "")))
+        current.extend(by_day[day])
         previous = day
     if current:
         blocks.append(current)
@@ -1707,17 +1686,10 @@ def _attach_course_details(
         else:
             ids = []
         details = [course_details[course_id] for course_id in ids if course_id in course_details]
-        detail = next(
-            (
-                item
-                for item in details
-                if _json_list(item.get("route_points_json"))
-                or _json_list(item.get("elevation_profile_json"))
-            ),
-            details[0] if details else None,
-        )
-        route_points = _json_list(detail.get("route_points_json")) if detail else []
-        elevation_profile = _json_list(detail.get("elevation_profile_json")) if detail else []
+        route_points = [
+            point for item in details for point in _json_list(item.get("route_points_json"))
+        ]
+        elevation_profile = _course_profiles(details)
         detail_distance = sum(_safe_float(item.get("distance_m")) for item in details)
         detail_elevation = sum(_safe_float(item.get("elevation_gain_m")) for item in details)
         surface_metrics = _combined_course_surface_metrics(details)
@@ -1728,7 +1700,9 @@ def _attach_course_details(
         row.update(surface_metrics)
         row["route_points"] = route_points
         row["elevation_profile"] = elevation_profile
-        row["course_detail_synced_at"] = detail.get("synced_at") if detail else None
+        row["course_detail_synced_at"] = max(
+            (item["synced_at"] for item in details if item.get("synced_at")), default=None
+        )
         row["course_detail_count"] = len(details)
         row["has_route_map"] = bool(route_points)
         row["has_elevation_profile"] = bool(elevation_profile)
@@ -1736,7 +1710,21 @@ def _attach_course_details(
     return pd.DataFrame(rows)
 
 
-COMBINED_COURSE_VERSION = 1
+def _course_profiles(details: list[dict[str, Any]]) -> list[dict[str, float]]:
+    profile = []
+    offset = 0.0
+    for detail in details:
+        length = _safe_float(detail.get("distance_m"))
+        points = _within_day_profile(_json_list(detail.get("elevation_profile_json")), length)
+        profile.extend(
+            {"distance_m": offset + distance, "elevation_m": elevation}
+            for distance, elevation in points
+        )
+        offset += max(length, points[-1][0] if points else 0.0)
+    return profile
+
+
+COMBINED_COURSE_VERSION = 2
 
 _COMBINED_COURSE_COLORS: tuple[tuple[int, int, int], ...] = (
     (37, 99, 235),
@@ -1856,8 +1844,7 @@ def build_combined_course(event_days: Any) -> CombinedCourse:
     Pure transform over the course-attached ``event_days`` rows produced by
     :func:`_attach_course_details`. The combined elevation profile concatenates
     each day by cumulative distance (with day-boundary markers); the GPX writes
-    one named track per day so devices render the legs without connecting a
-    day's finish to the next day's start. Days are colored from a shared palette
+    one continuous track. Days are colored from a shared palette
     so the map and profile stay visually consistent.
     """
 
@@ -1964,16 +1951,12 @@ _UNPAVED_PCT_KEYS = {
     "unpavedpercent",
     "unpavedpct",
     "percentunpaved",
-    "unpavedratio",
-    "unpavedfraction",
 }
 _PAVED_PCT_KEYS = {
     "pavedpercentage",
     "pavedpercent",
     "pavedpct",
     "percentpaved",
-    "pavedratio",
-    "pavedfraction",
 }
 _UNPAVED_DISTANCE_KEYS = {
     "unpaveddistance",
@@ -2032,8 +2015,8 @@ def _combined_course_surface_metrics(details: list[dict[str, Any]]) -> dict[str,
 def _course_surface_metrics(detail: dict[str, Any]) -> dict[str, float | None]:
     raw = _json_dict(detail.get("raw_json"))
     candidates: list[Any] = [detail, raw]
-    unpaved_pct = _find_numeric_by_key(candidates, _UNPAVED_PCT_KEYS)
-    paved_pct = _find_numeric_by_key(candidates, _PAVED_PCT_KEYS)
+    unpaved_pct = _surface_percentage(candidates, _UNPAVED_PCT_KEYS, "unpaved")
+    paved_pct = _surface_percentage(candidates, _PAVED_PCT_KEYS, "paved")
     unpaved_distance = _find_numeric_by_key(candidates, _UNPAVED_DISTANCE_KEYS)
     paved_distance = _find_numeric_by_key(candidates, _PAVED_DISTANCE_KEYS)
     distance_m = _safe_float(detail.get("distance_m")) or _find_numeric_by_key(
@@ -2041,8 +2024,6 @@ def _course_surface_metrics(detail: dict[str, Any]) -> dict[str, float | None]:
         {"distancemeter", "distancemeters", "distancem", "distanceinmeters"},
     )
 
-    unpaved_pct = _normalize_pct(unpaved_pct)
-    paved_pct = _normalize_pct(paved_pct)
     distance_m = _normalize_distance(distance_m)
     unpaved_distance = _normalize_distance(unpaved_distance)
     paved_distance = _normalize_distance(paved_distance)
@@ -2110,12 +2091,12 @@ def _normalized_key(value: str) -> str:
     return "".join(ch for ch in value.lower() if ch.isalnum())
 
 
-def _normalize_pct(value: float | None) -> float | None:
-    if value is None or not 0.0 <= value <= 100.0:
-        return None
-    if 0.0 < value < 1.0:
-        return value * 100.0
-    return value
+def _surface_percentage(values: list[Any], keys: set[str], name: str) -> float | None:
+    value = _find_numeric_by_key(values, keys)
+    if value is not None:
+        return value if 0 <= value <= 100 else None
+    fraction = _find_numeric_by_key(values, {f"{name}ratio", f"{name}fraction"})
+    return fraction * 100 if fraction is not None and 0 <= fraction <= 1 else None
 
 
 def _normalize_distance(value: float | None) -> float | None:
@@ -2629,8 +2610,6 @@ def _readiness_flags(
         )
         if later_max > 0 and first_load > later_max * thresholds.day1_load_spike_ratio:
             flags.append("Day 1 looks disproportionately hard; pace conservatively.")
-    if not flags:
-        flags.append("No major readiness gaps found with the current rule set.")
     return flags
 
 
@@ -2860,7 +2839,9 @@ def load_event_readiness(  # noqa: PLR0912, PLR0915 -- shapes all page sections 
             weekly_distance_target_m=weekly_distance_target_m,
             long_ride_hours_target=long_ride_hours_target,
         )
-        actual_series = training_load_series(conn, start=today - timedelta(days=89), end=today)
+        actual_series = training_load_series(
+            conn, start=today - timedelta(days=89), end=today, config=cfg
+        )
         projection_series = _project_load_series(
             conn,
             cfg,
@@ -2876,6 +2857,7 @@ def load_event_readiness(  # noqa: PLR0912, PLR0915 -- shapes all page sections 
             conn,
             start=historical_start - timedelta(days=1),
             end=today,
+            config=cfg,
         )
         load_map = _load_map(load_series)
         historical_events = _historical_event_blocks(
@@ -2892,16 +2874,8 @@ def load_event_readiness(  # noqa: PLR0912, PLR0915 -- shapes all page sections 
         )
         expected_effort = _expected_effort(event_days, daily, today=today)
         sleep = _load_sleep_recovery_history(conn, today - timedelta(days=6), today)
-        stress = _bulk_daily_avg(
-            conn, "v_intraday_stress", "value", today - timedelta(days=6), today
-        )
-        body_batt = _bulk_daily_min(
-            conn,
-            "v_intraday_body_battery",
-            "level",
-            today - timedelta(days=6),
-            today,
-        )
+        stress = _daily_rollup(conn, "stress", today - timedelta(days=6), today, fmean)
+        body_batt = _daily_rollup(conn, "body_battery", today - timedelta(days=6), today, min)
         readiness_table = _load_training_readiness_history(conn, today - timedelta(days=6), today)
 
     rows: list[dict[str, Any]] = []
@@ -2976,7 +2950,7 @@ def load_event_readiness(  # noqa: PLR0912, PLR0915 -- shapes all page sections 
         flags.append(f"Recent stress is elevated ({stress_avg:.0f}).")
     if body_batt_min is not None and body_batt_min < thresholds_used.low_body_battery:
         flags.append(f"Body battery has been dropping low ({body_batt_min:.0f}).")
-    readiness["flags"] = flags
+    readiness["flags"] = flags or ["No major readiness gaps found with the current rule set."]
     if projected_tsb is None or projected_ctl is None or latest_ctl is None:
         status = "data limited"
     elif projected_tsb < thresholds_used.fatigue_tsb_threshold:
@@ -3189,14 +3163,10 @@ def load_tour_training_progress(
             weekly_distance_target_m=weekly_distance_target_m,
             long_ride_hours_target=long_ride_hours_target,
         )
-        tls = training_load_series(conn, start=today - timedelta(days=89), end=today)
+        tls = training_load_series(conn, start=today - timedelta(days=89), end=today, config=cfg)
         sleep = _load_sleep_recovery_history(conn, today - timedelta(days=6), today)
-        stress = _bulk_daily_avg(
-            conn, "v_intraday_stress", "value", today - timedelta(days=6), today
-        )
-        body_batt = _bulk_daily_min(
-            conn, "v_intraday_body_battery", "level", today - timedelta(days=6), today
-        )
+        stress = _daily_rollup(conn, "stress", today - timedelta(days=6), today, fmean)
+        body_batt = _daily_rollup(conn, "body_battery", today - timedelta(days=6), today, min)
         readiness_table = _load_training_readiness_history(conn, today - timedelta(days=6), today)
 
     rows: list[dict[str, Any]] = []
@@ -3272,6 +3242,9 @@ def load_tour_training_progress(
 
 def _load_zone_recovery_activities(
     conn: sqlite3.Connection,
+    start: date,
+    end: date,
+    cfg: Config,
 ) -> tuple[list[sqlite3.Row], list[str]]:
     if not _has_table(conn, "v_activity"):
         return [], []
@@ -3293,8 +3266,12 @@ def _load_zone_recovery_activities(
         "hr_time_in_zone_5",
     ]
     pick = [c for c in select_cols if c in cols]
+    left, _ = local_day_to_utc_window(start, cfg)
+    _, right = local_day_to_utc_window(end, cfg)
     rows = conn.execute(
-        f"SELECT {', '.join(pick)} FROM v_activity ORDER BY start_ts ASC"
+        f"SELECT {', '.join(pick)} FROM v_activity "
+        "WHERE datetime(start_ts)>=datetime(?) AND datetime(start_ts)<datetime(?) ORDER BY start_ts ASC",
+        (sql_dt(left), sql_dt(right)),
     ).fetchall()
     return rows, pick
 
@@ -3317,10 +3294,12 @@ def load_weekly_zone_recovery(
     sport_filter = {s.lower() for s in sports} if sports is not None else None
 
     with db_mod.read_only_connection(cfg) as conn:
-        activities, pick = _load_zone_recovery_activities(conn)
+        activities, pick = _load_zone_recovery_activities(conn, first_week, last_day, cfg)
         if not activities:
             return _empty_zone_recovery_frame()
-        _accumulate_zone_activities(conn, cfg, activities, pick, rows_by_week, sport_filter)
+        _accumulate_zone_activities(
+            conn, cfg, activities, pick, rows_by_week=rows_by_week, sport_filter=sport_filter
+        )
         recovery = _load_zone_recovery_inputs(conn, first_week, last_day)
 
     return _shape_zone_recovery_frame(rows_by_week, weeks_list, recovery)
@@ -3339,10 +3318,10 @@ def load_zone_recovery_activity_days(
     if not _db_path(cfg).exists():
         return _empty_activity_day_frame()
 
-    _, _, weeks_list = _zone_recovery_window(weeks, end_date, cfg)
+    first_week, last_day, weeks_list = _zone_recovery_window(weeks, end_date, cfg)
     sport_filter = {s.lower() for s in sports} if sports is not None else None
     with db_mod.read_only_connection(cfg) as conn:
-        activities, pick = _load_zone_recovery_activities(conn)
+        activities, pick = _load_zone_recovery_activities(conn, first_week, last_day, cfg)
     if not activities:
         return _empty_activity_day_frame()
     return _activity_day_rows(cfg, activities, pick, weeks_list, sport_filter)
@@ -3551,6 +3530,7 @@ def _hr_drift_rows(
     end_day: date,
     sport_filter: set[str] | None,
     cfg: Config | None,
+    *,
     min_seconds: float,
 ) -> list[dict[str, Any]]:
     """Collect modelable rides: those with HR, distance and a duration."""
@@ -3630,7 +3610,7 @@ def load_hr_drift(
         if not _has_table(conn, "v_activity"):
             return _empty_hr_drift()
         rows = _hr_drift_rows(
-            conn, start_day, end_day, sport_filter, cfg, max(0.0, min_minutes) * 60.0
+            conn, start_day, end_day, sport_filter, cfg, min_seconds=max(0.0, min_minutes) * 60.0
         )
 
     if len(rows) < _HR_DRIFT_MIN_RIDES:
@@ -3713,16 +3693,13 @@ def _observed_resting_hr(conn: sqlite3.Connection, on_date: date, *, days: int =
     """
     if not _has_table(conn, "v_intraday_heart_rate"):
         return None
-    start_utc, _ = local_day_to_utc_window(on_date - timedelta(days=days))
-    _, end_utc = local_day_to_utc_window(on_date)
-    rows = conn.execute(
-        "SELECT MIN(value) AS lo FROM v_intraday_heart_rate "
-        "WHERE value IS NOT NULL AND value > 0 "
-        "AND datetime(ts) >= datetime(?) AND datetime(ts) < datetime(?) "
-        "GROUP BY date(ts)",
-        (sql_dt(start_utc), sql_dt(end_utc)),
-    ).fetchall()
-    values = sorted(float(r[0]) for r in rows if r[0] is not None)
+    groups = metric_days(
+        conn, "heart_rate", on_date - timedelta(days=days - 1), on_date, config=get_config()
+    )
+    minima = (
+        min((value for _, value in rows if value > 0), default=None) for rows in groups.values()
+    )
+    values = sorted(value for value in minima if value is not None)
     if not values:
         return None
     mid = len(values) // 2
@@ -3776,11 +3753,12 @@ def _observed_max_hr(conn: sqlite3.Connection, on_date: date, *, days: int = 365
     cols = _activity_columns(conn)
     if "max_hr" not in cols or "start_ts" not in cols:
         return None
-    start_utc, _ = local_day_to_utc_window(on_date - timedelta(days=days))
+    start_utc, _ = local_day_to_utc_window(on_date - timedelta(days=days - 1))
+    _, end_utc = local_day_to_utc_window(on_date)
     row = conn.execute(
         "SELECT MAX(max_hr) FROM v_activity WHERE max_hr IS NOT NULL "
-        "AND datetime(start_ts) >= datetime(?)",
-        (sql_dt(start_utc),),
+        "AND datetime(start_ts) >= datetime(?) AND datetime(start_ts) < datetime(?)",
+        (sql_dt(start_utc), sql_dt(end_utc)),
     ).fetchone()
     if row is None or row[0] is None:
         return None
@@ -3965,120 +3943,44 @@ def _has_table(conn: sqlite3.Connection, name: str) -> bool:
     return found
 
 
-def _safe_avg(
-    conn: sqlite3.Connection,
-    view: str,
-    value_col: str,
-    day: date,
-) -> float | None:
-    if not _has_table(conn, view):
-        return None
-    cols = _table_columns(conn, view)
-    if value_col not in cols:
-        return None
-    cfg = get_config()
-    start_utc, end_utc = local_day_to_utc_window(day, cfg)
-    sql = (
-        f'SELECT AVG("{value_col}") FROM "{view}" '
-        "WHERE datetime(ts) >= datetime(?) AND datetime(ts) < datetime(?)"
-    )
-    row = conn.execute(sql, (sql_dt(start_utc), sql_dt(end_utc))).fetchone()
-    if row is None or row[0] is None:
-        return None
-    return float(row[0])
-
-
 @st.cache_data(show_spinner=False)
 def load_recent_health_summary(mtime: float, *, days: int = 7) -> list[HealthRollup]:
     cfg = get_config()
     today = local_today(cfg)
     days_list = [today - timedelta(days=offset) for offset in range(days - 1, -1, -1)]
-    if not _db_path(cfg).exists():
-        return [HealthRollup(d, None, None, None, None, None) for d in days_list]
+    history = load_daily_health_history(mtime, days=days).reindex(days_list)
 
-    out: list[HealthRollup] = []
-    with db_mod.read_only_connection(cfg) as conn:
-        sleep_table = _has_table(conn, "sleep")
-        sleep_cols = _table_columns(conn, "sleep") if sleep_table else set()
-        sleep_score_col = next(
-            (
-                c
-                for c in ("sleep_score", "overall_score", "score", "score_overall_value")
-                if c in sleep_cols
-            ),
-            None,
+    def value(day: date, column: str) -> float | None:
+        raw = history.at[day, column]
+        return None if pd.isna(raw) else float(raw)
+
+    return [
+        HealthRollup(
+            day,
+            value(day, "sleep_score"),
+            value(day, "sleep_hours"),
+            value(day, "avg_stress"),
+            value(day, "body_battery_wake"),
+            value(day, "resting_hr"),
         )
-        sleep_date_col = next(
-            (c for c in ("calendar_date", "sleep_date", "date", "day") if c in sleep_cols), None
-        )
-        sleep_duration_col = next(
-            (
-                c
-                for c in (
-                    "total_sleep_seconds",
-                    "sleep_time_seconds",
-                    "total_seconds",
-                    "duration_sec",
-                    "duration",
-                )
-                if c in sleep_cols
-            ),
-            None,
-        )
-        for d in days_list:
-            sleep_score: float | None = None
-            sleep_hours: float | None = None
-            if sleep_table and sleep_date_col:
-                cols_to_pick: list[str] = []
-                if sleep_score_col:
-                    cols_to_pick.append(sleep_score_col)
-                if sleep_duration_col:
-                    cols_to_pick.append(sleep_duration_col)
-                if cols_to_pick:
-                    quoted_cols = ", ".join(f'"{c}"' for c in cols_to_pick)
-                    sql = f'SELECT {quoted_cols} FROM sleep WHERE "{sleep_date_col}" = ? LIMIT 1'
-                    row = conn.execute(sql, (d.isoformat(),)).fetchone()
-                    if row is not None:
-                        if sleep_score_col:
-                            v = row[sleep_score_col]
-                            sleep_score = None if v is None else float(v)
-                        if sleep_duration_col:
-                            dv = row[sleep_duration_col]
-                            sleep_hours = None if dv is None else float(dv) / 3600.0
-
-            avg_stress = _safe_avg(conn, "v_intraday_stress", "value", d)
-            body_battery_wake = _safe_avg(conn, "v_intraday_body_battery", "level", d)
-            resting_hr = _safe_avg(conn, "v_intraday_heart_rate", "value", d)
-            out.append(
-                HealthRollup(
-                    day=d,
-                    sleep_score=sleep_score,
-                    sleep_hours=sleep_hours,
-                    avg_stress=avg_stress,
-                    body_battery_wake=body_battery_wake,
-                    resting_hr=resting_hr,
-                )
-            )
-    return out
+        for day in days_list
+    ]
 
 
-def cache_mtime() -> float:
-    """Public helper so pages can derive their cache keys uniformly."""
-    return _conn_cache_key()
+def cache_mtime() -> int:
+    """Include local midnight even on days with no warehouse updates."""
+    cfg = get_config()
+    return hash((_conn_cache_key(cfg), cfg.db_path, cfg.user, local_today(cfg)))
 
 
-def route_heatmap_cache_key() -> tuple[str, int, int, int]:
+def route_heatmap_cache_key() -> tuple[str, float, str, int | None, int]:
     """Return a stable disk-cache key for route heatmap bundles."""
     cfg = get_config()
-    path = _db_path(cfg)
-    try:
-        stat = path.stat()
-    except FileNotFoundError:
-        return (str(path), 0, 0, ROUTE_HEATMAP_AGGREGATION_VERSION)
     return (
-        str(path),
-        int(stat.st_mtime_ns),
-        int(stat.st_size),
+        str(cfg.db_path),
+        db_mod.db_mtime(cfg),
+        cfg.user.timezone,
+        cfg.user.user_id,
         ROUTE_HEATMAP_AGGREGATION_VERSION,
     )
 
@@ -4144,7 +4046,9 @@ def load_personal_records(
                     value=(None if row["value"] is None else float(row["value"])),
                     unit=(None if row["unit"] is None else str(row["unit"])),
                     activity_id=(None if row["activity_id"] is None else int(row["activity_id"])),
-                    achieved_ts=_parse_ts(row["achieved_ts"]),
+                    achieved_ts=to_local(ts, cfg)
+                    if (ts := _parse_ts(row["achieved_ts"]))
+                    else None,
                 )
             )
     return out
@@ -4165,22 +4069,9 @@ def load_daily_intraday(
     rolling_window: int = 1,
 ) -> IntradayResult | None:
     """Return a single day's intraday metric, or ``None`` when unavailable."""
-    if metric not in DAY_METRIC_TABLES:
-        return None
-    cfg = get_config()
-    if not _db_path(cfg).exists():
-        return None
-    with db_mod.read_only_connection(cfg) as conn:
-        try:
-            return read_daily_metric(
-                conn,
-                metric,
-                day,
-                target_points=target_points,
-                rolling_window=rolling_window,
-            )
-        except IntradayUnavailable:
-            return None
+    return load_daily_intraday_local(
+        mtime, day, metric, target_points=target_points, rolling_window=rolling_window
+    )
 
 
 @st.cache_data(show_spinner=False)
@@ -4189,16 +4080,12 @@ def load_daily_intraday_local(
     day: date,
     metric: str,
     *,
-    target_points: int = 500,
+    target_points: int | None = 500,
     rolling_window: int = 1,
 ) -> IntradayResult | None:
     """Return one local-day's intraday metric, with timestamps converted to local time.
 
-    Unlike :func:`load_daily_intraday`, which filters by UTC date and
-    returns raw (UTC) timestamps, this variant interprets ``day`` as the
-    user's *local* calendar day (per ``cfg.user.timezone``), queries the
-    UTC window that covers it, and shifts the returned timestamps into
-    local time so they plot correctly on a 00:00-24:00 axis.
+    Retain offsets so the two occurrences of a repeated DST hour remain distinct.
     """
     if metric not in DAY_METRIC_TABLES:
         return None
@@ -4218,37 +4105,14 @@ def load_daily_intraday_local(
             )
         except IntradayUnavailable:
             return None
-    # Shift raw UTC timestamps -> local for display.
-    shifted: list[tuple] = []
-    for row in result.rows:
-        raw_ts = row[0]
-        if not isinstance(raw_ts, str):
-            shifted.append(row)
-            continue
-        try:
-            dt_utc = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
-        except (TypeError, ValueError):
-            shifted.append(row)
-            continue
-        if dt_utc.tzinfo is None:
-            dt_utc = dt_utc.replace(tzinfo=timezone.utc)
-        dt_local = dt_utc.astimezone(local_tz(cfg)).replace(tzinfo=None)
-        shifted.append((dt_local.strftime("%Y-%m-%d %H:%M:%S"), *row[1:]))
-    return IntradayResult(
-        metric=result.metric,
-        grain_seconds=result.grain_seconds,
-        source=result.source,
-        points=result.points,
-        truncated=result.truncated,
-        rows=shifted,
-    )
+    return replace(result, rows=[(local_iso(row[0], cfg), *row[1:]) for row in result.rows])
 
 
 @st.cache_data(show_spinner=False)
 def load_activities_local_day(mtime: float, day: date, *, limit: int = 50) -> list[ActivityRow]:
     """Return activities whose UTC ``start_ts`` falls inside the user's local ``day``.
 
-    Returned rows carry tz-naive *local* start times so the page can
+    Returned rows carry aware local start times so the page can
     display them directly (e.g. "01:02 UTC" / "18:02 PDT" → "18:02").
     """
     cfg = get_config()
@@ -4258,7 +4122,15 @@ def load_activities_local_day(mtime: float, day: date, *, limit: int = 50) -> li
     with db_mod.read_only_connection(cfg) as conn:
         cols = _activity_columns(conn)
         select_cols = ["activity_id", "sport", "start_ts"]
-        for opt in ("sub_sport", "distance", "duration", "avg_hr", "avg_power", "training_load"):
+        for opt in (
+            "sub_sport",
+            "distance",
+            "duration",
+            "moving_time",
+            "avg_hr",
+            "avg_power",
+            "training_load",
+        ):
             if opt in cols:
                 select_cols.append(opt)
         sql = (
@@ -4267,31 +4139,7 @@ def load_activities_local_day(mtime: float, day: date, *, limit: int = 50) -> li
             "ORDER BY datetime(start_ts) ASC LIMIT ?"
         )
         rows = conn.execute(sql, (sql_dt(start_utc), sql_dt(end_utc), limit)).fetchall()
-    out: list[ActivityRow] = []
-    tz = local_tz(cfg)
-    for r in rows:
-        act = _row_to_activity(r, cols)
-        if act.start_ts.tzinfo is not None:
-            local_start = act.start_ts.astimezone(tz).replace(tzinfo=None)
-        else:
-            local_start = (
-                act.start_ts.replace(tzinfo=timezone.utc).astimezone(tz).replace(tzinfo=None)
-            )
-        # ActivityRow is frozen+slots — rebuild with the local start_ts.
-        out.append(
-            ActivityRow(
-                activity_id=act.activity_id,
-                sport=act.sport,
-                start_ts=local_start,
-                sub_sport=act.sub_sport,
-                distance_m=act.distance_m,
-                duration_s=act.duration_s,
-                avg_hr=act.avg_hr,
-                avg_power=act.avg_power,
-                training_load=act.training_load,
-            )
-        )
-    return out
+    return [_row_to_activity(r, cols) for r in rows]
 
 
 @st.cache_data(show_spinner=False)
@@ -4316,7 +4164,7 @@ def load_sleep_for_day(mtime: float, day: date) -> dict[str, Any] | None:
         ).fetchone()
         if row is None:
             return None
-        return {k: row[k] for k in row.keys()}  # noqa: SIM118 -- sqlite3.Row needs keys()
+        return {**dict(row), "resting_hr": _recorded_rhr(conn, day, day).get(day)}
 
 
 # ---------------------------------------------------------------------------
@@ -4335,7 +4183,7 @@ def _empty_route_heatmap_bundle(sport: str) -> RouteHeatmapBundle:
 
 @st.cache_data(show_spinner="Building route heatmap cache...", persist="disk")
 def load_route_heatmap_bundle(
-    cache_key: tuple[str, int, int, int],
+    cache_key: tuple[str, float, str, int | None, int],
     *,
     sport_base: str,
     precision: int = ROUTE_HEATMAP_COORD_PRECISION,
@@ -4496,66 +4344,23 @@ def load_similar_activities(
 # ---------------------------------------------------------------------------
 
 
-def _bulk_daily_avg(
-    conn: sqlite3.Connection,
-    view: str,
-    value_col: str,
-    start: date,
-    end: date,
-) -> dict[date, float]:
-    if not _has_table(conn, view):
-        return {}
-    cols = _table_columns(conn, view)
-    if value_col not in cols:
-        return {}
-    sql = (
-        f'SELECT AVG("{value_col}") FROM "{view}" '
-        "WHERE datetime(ts) >= datetime(?) AND datetime(ts) < datetime(?)"
-    )
-    cfg = get_config()
-    out: dict[date, float] = {}
-    cur = start
-    while cur <= end:
-        start_utc, end_utc = local_day_to_utc_window(cur, cfg)
-        row = conn.execute(sql, (sql_dt(start_utc), sql_dt(end_utc))).fetchone()
-        val = None if row is None else row[0]
-        if val is None:
-            cur += timedelta(days=1)
-            continue
-        out[cur] = float(val)
-        cur += timedelta(days=1)
-    return out
+def _recorded_rhr(conn: sqlite3.Connection, start: date, end: date) -> dict[date, float]:
+    return {
+        date.fromisoformat(row["date"]): float(row["rhr_bpm"])
+        for row in resting_hr_trend(conn, start=start, end=end)
+        if row["rhr_bpm"] is not None
+    }
 
 
-def _bulk_daily_min(
+def _daily_rollup(
     conn: sqlite3.Connection,
-    view: str,
-    value_col: str,
+    metric: str,
     start: date,
     end: date,
+    aggregate: Callable[[Iterable[float]], float],
 ) -> dict[date, float]:
-    if not _has_table(conn, view):
-        return {}
-    cols = _table_columns(conn, view)
-    if value_col not in cols:
-        return {}
-    sql = (
-        f'SELECT MIN("{value_col}") FROM "{view}" '
-        "WHERE datetime(ts) >= datetime(?) AND datetime(ts) < datetime(?)"
-    )
-    cfg = get_config()
-    out: dict[date, float] = {}
-    cur = start
-    while cur <= end:
-        start_utc, end_utc = local_day_to_utc_window(cur, cfg)
-        row = conn.execute(sql, (sql_dt(start_utc), sql_dt(end_utc))).fetchone()
-        val = None if row is None else row[0]
-        if val is None:
-            cur += timedelta(days=1)
-            continue
-        out[cur] = float(val)
-        cur += timedelta(days=1)
-    return out
+    days = metric_days(conn, metric, start, end, config=get_config())
+    return {d: aggregate(v for _, v in rows) for d, rows in days.items()}
 
 
 def _load_sleep_history(
@@ -4662,17 +4467,13 @@ def _empty_sleep_analysis() -> dict[str, Any]:
     }
 
 
-def _duration_field_hours(value: Any) -> float | None:
+def _duration_field_hours(value: Any, *, minutes: bool = False) -> float | None:
     if value is None:
         return None
     raw = float(value)
     if raw <= 0:
         return None
-    if raw > 24 * 60:
-        return raw / 3600.0
-    if raw > 24:
-        return raw / 60.0
-    return raw
+    return raw / (60.0 if minutes else 3600.0)
 
 
 def _sleep_col(cols: set[str], candidates: tuple[str, ...]) -> str | None:
@@ -4759,40 +4560,13 @@ def _load_sleep_analysis_rows(
             source = field_map[source_key]
             out[out_col] = None if source is None or row[source] is None else float(row[source])
         source = field_map["sleep_need"]
-        out["sleep_need_hours"] = None if source is None else _duration_field_hours(row[source])
+        out["sleep_need_hours"] = (
+            None if source is None else _duration_field_hours(row[source], minutes=True)
+        )
         rows.append(out)
     if not rows:
         return pd.DataFrame(columns=_SLEEP_ANALYSIS_COLUMNS)
     return pd.DataFrame(rows)
-
-
-def _bulk_daily_max(
-    conn: sqlite3.Connection,
-    view: str,
-    value_col: str,
-    start: date,
-    end: date,
-) -> dict[date, float]:
-    if not _has_table(conn, view):
-        return {}
-    cols = _table_columns(conn, view)
-    if value_col not in cols:
-        return {}
-    sql = (
-        f'SELECT MAX("{value_col}") FROM "{view}" '
-        "WHERE datetime(ts) >= datetime(?) AND datetime(ts) < datetime(?)"
-    )
-    cfg = get_config()
-    out: dict[date, float] = {}
-    cur = start
-    while cur <= end:
-        start_utc, end_utc = local_day_to_utc_window(cur, cfg)
-        row = conn.execute(sql, (sql_dt(start_utc), sql_dt(end_utc))).fetchone()
-        val = None if row is None else row[0]
-        if val is not None:
-            out[cur] = float(val)
-        cur += timedelta(days=1)
-    return out
 
 
 def _daily_activity_context(
@@ -5044,12 +4818,10 @@ def load_sleep_analysis(
             return _empty_sleep_analysis()
         next_start = start + timedelta(days=1)
         next_end = end + timedelta(days=1)
-        body_batt_max = _bulk_daily_max(
-            conn, "v_intraday_body_battery", "level", next_start, next_end
-        )
-        avg_stress = _bulk_daily_avg(conn, "v_intraday_stress", "value", next_start, next_end)
+        body_batt_max = _daily_rollup(conn, "body_battery", next_start, next_end, max)
+        avg_stress = _daily_rollup(conn, "stress", next_start, next_end, fmean)
         activity = _daily_activity_context(conn, start, end, cfg)
-        load_series = training_load_series(conn, start=start, end=end)
+        load_series = training_load_series(conn, start=start, end=end, config=cfg)
 
     sleep["next_body_battery_max"] = sleep["day"].map(
         lambda d: body_batt_max.get(d + timedelta(days=1))
@@ -5087,8 +4859,7 @@ def load_sleep_analysis(
 def load_daily_health_history(mtime: float, *, days: int = 90) -> pd.DataFrame:
     """Bulk-load per-day rollups for stress, body battery, RHR, and sleep.
 
-    One SQL query per metric (vs. N for ``load_recent_health_summary``)
-    so this scales to a year-at-a-glance view without timing out.
+    Range reads keep the number of queries independent of window length.
 
     Returns a DataFrame indexed by ``day`` (date) with columns:
     ``avg_stress``, ``body_battery_wake``, ``resting_hr``,
@@ -5099,13 +4870,21 @@ def load_daily_health_history(mtime: float, *, days: int = 90) -> pd.DataFrame:
     start = end - timedelta(days=days - 1)
     if not _db_path(cfg).exists():
         return pd.DataFrame(
-            columns=["avg_stress", "body_battery_wake", "resting_hr", "sleep_score", "sleep_hours"]
+            columns=[
+                "avg_stress",
+                "body_battery_wake",
+                "body_battery_min",
+                "resting_hr",
+                "sleep_score",
+                "sleep_hours",
+            ]
         )
     with db_mod.read_only_connection(cfg) as conn:
-        stress = _bulk_daily_avg(conn, "v_intraday_stress", "value", start, end)
-        body_batt = _bulk_daily_min(conn, "v_intraday_body_battery", "level", start, end)
-        rhr = _bulk_daily_min(conn, "v_intraday_heart_rate", "value", start, end)
+        stress = _daily_rollup(conn, "stress", start, end, fmean)
+        body_batt = _daily_rollup(conn, "body_battery", start, end, min)
+        rhr = _recorded_rhr(conn, start, end)
         sleep_map = _load_sleep_history(conn, start, end)
+        wakes = body_battery_wakes(conn, start, end, config=cfg)
 
     days_list = [start + timedelta(days=i) for i in range(days)]
     rows = []
@@ -5115,7 +4894,8 @@ def load_daily_health_history(mtime: float, *, days: int = 90) -> pd.DataFrame:
             {
                 "day": d,
                 "avg_stress": stress.get(d),
-                "body_battery_wake": body_batt.get(d),
+                "body_battery_wake": wakes[d]["wake_level"],
+                "body_battery_min": body_batt.get(d),
                 "resting_hr": rhr.get(d),
                 "sleep_score": sleep_entry.get("sleep_score"),
                 "sleep_hours": sleep_entry.get("sleep_hours"),
@@ -5173,9 +4953,7 @@ def _week_activity_rollup(
     cols = _activity_columns(conn)
     if "start_ts" not in cols or "sport" not in cols:
         return 0, 0.0, 0.0, 0.0, {}, {}
-    select_cols = ["sport"]
-    for opt in ("distance", "duration", "training_load"):
-        select_cols.append(opt if opt in cols else "NULL")
+    select_cols = ["sport", "distance", "COALESCE(NULLIF(moving_time,0),duration)", "training_load"]
     sql = (
         f"SELECT {', '.join(select_cols)} FROM v_activity "
         "WHERE datetime(start_ts) >= datetime(?) AND datetime(start_ts) < datetime(?)"
@@ -5236,14 +5014,15 @@ def load_weekly_review(mtime: float, week_start: date) -> WeeklyReview:
         count, total_dist, total_dur, total_load, by_sport_dist, by_sport_dur = (
             _week_activity_rollup(conn, week_start, week_end)
         )
-        stress_map = _bulk_daily_avg(conn, "v_intraday_stress", "value", week_start, week_end)
-        rhr_map = _bulk_daily_min(conn, "v_intraday_heart_rate", "value", week_start, week_end)
+        stress_map = _daily_rollup(conn, "stress", week_start, week_end, fmean)
+        rhr_map = _recorded_rhr(conn, week_start, week_end)
         sleep_map = _load_sleep_history(conn, week_start, week_end)
 
         load_series = training_load_series(
             conn,
             start=prev_start,
             end=week_end,
+            config=cfg,
         )
 
     sleep_scores = [

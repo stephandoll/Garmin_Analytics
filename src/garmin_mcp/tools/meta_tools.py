@@ -9,13 +9,15 @@ synced" or "what HR zones are in effect".
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from garmin_analytics import db as db_mod
-from garmin_analytics.config import Config
+from garmin_analytics.config import Config, load_config
 from garmin_analytics.logging_setup import read_last_sync_status
+from garmin_analytics.timeutil import localize_fields, user_tz
+from garmin_analytics.units import kg_to, labeled
 from garmin_analytics.zones import HRZones, default_hr_zones
 
 __all__ = [
@@ -26,13 +28,13 @@ __all__ = [
 ]
 
 
-def garmin_ping() -> dict[str, Any]:
-    """Return ``{ok: True, ts: <ISO UTC now>}`` for liveness checks.
+def garmin_ping(*, config: Config | None = None) -> dict[str, Any]:
+    """Return ``{ok: True, ts: <ISO local now>}`` for liveness checks.
 
     Use when verifying the MCP server is reachable (e.g. ``doctor.ps1``).
     Do NOT use for any data analysis.
     """
-    return {"ok": True, "ts": datetime.now(tz=UTC).isoformat()}
+    return {"ok": True, "ts": datetime.now(tz=user_tz(config)).isoformat()}
 
 
 def garmin_version() -> dict[str, Any]:
@@ -66,7 +68,7 @@ def get_current_zones(
     Use when the LLM is about to interpret zone-based metrics
     (polarization, time-in-zone, IF) and needs to know the thresholds.
     """
-    _ = config  # currently unused; reserved for per-user resolution
+    cfg = config or load_config()
     zones: HRZones | None = None
     max_hr: int | None = None
     lthr: int | None = None
@@ -76,22 +78,43 @@ def get_current_zones(
 
     if _has_table(conn, "user_profile"):
         cols = _columns(conn, "user_profile")
-        select_cols = [c for c in ("max_hr", "lthr", "ftp_watts", "weight_kg") if c in cols]
+        select_cols = [
+            c
+            for c in (
+                "max_hr",
+                "lthr",
+                "lactate_threshold_heart_rate",
+                "lactate_threshold_hr",
+                "ftp_watts",
+                "ftp",
+                "weight_kg",
+            )
+            if c in cols
+        ]
         if select_cols:
             sql = f"SELECT {', '.join(select_cols)} FROM user_profile"
             params: list = []
             if user_id is not None and "user_id" in cols:
                 sql += " WHERE user_id = ?"
                 params.append(user_id)
+            if "latest" in cols:
+                sql += " ORDER BY latest DESC"
             sql += " LIMIT 1"
             row = conn.execute(sql, params).fetchone()
             if row is not None:
                 if "max_hr" in select_cols and row["max_hr"] is not None:
                     max_hr = int(row["max_hr"])
-                if "lthr" in select_cols and row["lthr"] is not None:
-                    lthr = int(row["lthr"])
-                if "ftp_watts" in select_cols and row["ftp_watts"] is not None:
-                    ftp = int(row["ftp_watts"])
+                lthr = next(
+                    (
+                        int(row[k])
+                        for k in ("lactate_threshold_heart_rate", "lthr", "lactate_threshold_hr")
+                        if k in cols and row[k]
+                    ),
+                    None,
+                )
+                ftp = next(
+                    (int(row[k]) for k in ("ftp_watts", "ftp") if k in cols and row[k]), None
+                )
                 if "weight_kg" in select_cols and row["weight_kg"] is not None:
                     weight_kg = float(row["weight_kg"])
 
@@ -104,6 +127,10 @@ def get_current_zones(
         "lthr": lthr,
         "ftp_watts": ftp,
         "weight_kg": weight_kg,
+        "weight": labeled(kg_to(weight_kg, cfg.units.weight), cfg.units.weight)
+        if weight_kg is not None
+        else None,
+        "units": {"weight_kg": "kg", "ftp_watts": "W", "lthr": "bpm", "max_hr": "bpm"},
         "effective_from": effective_from,
         "hr_zones": None,
         "power_zones": None,
@@ -140,7 +167,7 @@ def last_sync_status(*, config: Config | None = None) -> dict[str, Any]:
         return {"present": False, "status": "missing", "ts": None}
     payload = dict(payload)
     payload["present"] = True
-    return payload
+    return localize_fields(payload, config, "ts")
 
 
 # ---------------------------------------------------------------------------

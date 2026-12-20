@@ -39,13 +39,13 @@ import urllib.parse
 import urllib.request
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Final, Protocol
 
 from .config import Config, load_config
 from .db import open_writer, sql_dt
 from .sport_taxonomy import is_indoor
-from .timeutil import local_day_utc_window_naive, local_today
+from .timeutil import UTC, local_day_utc_window_naive, local_today
 
 __all__ = [
     "OpenMeteoFetcher",
@@ -319,6 +319,7 @@ def backfill_weather(
     fetched = 0
     written = 0
     skipped = 0
+    failed = 0
 
     for row in candidates:
         ts_str = row["start_ts"]
@@ -330,6 +331,7 @@ def backfill_weather(
         reading = fetcher.fetch(float(row["lat"]), float(row["lon"]), ts)
         fetched += 1
         if reading is None:
+            failed += 1
             skipped += 1
             continue
         upsert_weather(conn, int(row["id"]), reading)
@@ -340,6 +342,7 @@ def backfill_weather(
         "fetched": fetched,
         "written": written,
         "skipped": skipped,
+        "failed": failed,
     }
 
 
@@ -377,9 +380,11 @@ def _main(argv: Iterable[str] | None = None) -> int:
         conn.close()
     print(
         f"[weather] candidates={stats['candidates']} fetched={stats['fetched']} "
-        f"written={stats['written']} skipped={stats['skipped']}"
+        f"written={stats['written']} skipped={stats['skipped']} failed={stats['failed']}"
     )
-    return 0 if stats["written"] >= 0 else 1
+    if stats["failed"]:
+        return 3 if stats["written"] else 1
+    return 0
 
 
 if __name__ == "__main__":  # pragma: no cover

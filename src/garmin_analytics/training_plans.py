@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections import Counter
 from datetime import date, timedelta
 from typing import Any
 
 from .config import Config
+from .sport_taxonomy import classify
 
 __all__ = [
     "create_local_plan_artifact",
@@ -66,6 +68,9 @@ def propose_training_plan(
     event = _coerce_date(event_date, "event_date") if event_date else None
     weeks = _bounded_int(weeks, low=1, high=52, name="weeks")
     days_per_week = _bounded_int(days_per_week, low=1, high=7, name="days_per_week")
+    end = start + timedelta(days=weeks * 7 - 1)
+    if event is not None and not end - timedelta(days=6) <= event <= end + timedelta(days=1):
+        raise ValueError("event_date must fall in the final week or the day after it; adjust weeks")
     evidence = evidence or {}
     normalized_goal = goal.strip() or "general fitness"
     resolved_sport = _resolve_sport(sport, evidence)
@@ -91,6 +96,8 @@ def propose_training_plan(
             multiplier=week_multiplier,
             phase=phase,
         )
+        if event is not None:
+            week_workouts = [w for w in week_workouts if date.fromisoformat(w["date"]) < event]
         workouts.extend(week_workouts)
         week_payloads.append(
             {
@@ -102,12 +109,14 @@ def propose_training_plan(
             }
         )
 
-    end = start + timedelta(days=(weeks * 7) - 1)
+    if not workouts:
+        raise ValueError("No available training days before event_date")
     payload: dict[str, Any] = {
         "schema_version": 1,
         "proposal_id": "",
         "review_required": True,
         "created_for": {
+            "user_id": evidence.get("user_id"),
             "goal": normalized_goal,
             "sport": resolved_sport,
             "requested_sport": sport,
@@ -144,6 +153,41 @@ def propose_training_plan(
     return payload
 
 
+def _step_seconds(steps: list[dict[str, Any]]) -> float:
+    total = 0.0
+    for step in steps:
+        if not isinstance(step, dict):
+            raise ValueError("invalid workout step")
+        if step.get("type") == "repeat":
+            repeats = step.get("repetitions", step.get("iterations"))
+            if not isinstance(repeats, int) or repeats < 1 or not step.get("steps"):
+                raise ValueError("invalid repeat group")
+            total += repeats * _step_seconds(step["steps"])
+        else:
+            seconds = float(step["duration_sec"])
+            if not math.isfinite(seconds) or seconds <= 0:
+                raise ValueError("invalid step duration")
+            total += seconds
+    return total
+
+
+def _validate_workout(workout: dict[str, Any], idx: int) -> list[str]:
+    required = ("workout_id", "date", "sport", "title", "duration_sec")
+    errors = [f"workouts[{idx}].{key} is required" for key in required if not workout.get(key)]
+    if errors:
+        return errors
+    try:
+        date.fromisoformat(str(workout["date"]))
+        duration = float(workout["duration_sec"])
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("invalid duration")
+        if workout.get("steps") and _step_seconds(workout["steps"]) != duration:
+            raise ValueError("steps do not add up to duration_sec")
+    except (KeyError, ValueError, TypeError) as exc:
+        errors.append(f"workouts[{idx}]: {exc}")
+    return errors
+
+
 def validate_reviewed_plan(plan: dict[str, Any]) -> tuple[bool, list[str]]:
     """Validate that ``plan`` is a complete reviewed proposal payload."""
 
@@ -154,6 +198,8 @@ def validate_reviewed_plan(plan: dict[str, Any]) -> tuple[bool, list[str]]:
         errors.append("plan.schema_version must be 1")
     if not plan.get("proposal_id") and not plan.get("plan_id"):
         errors.append("plan must include proposal_id or plan_id")
+    if not isinstance(plan.get("created_for", {}), dict):
+        errors.append("plan.created_for must be an object")
     workouts = plan.get("workouts")
     if not isinstance(workouts, list) or not workouts:
         errors.append("plan.workouts must be a non-empty list")
@@ -162,14 +208,19 @@ def validate_reviewed_plan(plan: dict[str, Any]) -> tuple[bool, list[str]]:
             if not isinstance(workout, dict):
                 errors.append(f"workouts[{idx}] must be an object")
                 continue
-            for key in ("workout_id", "date", "sport", "title", "duration_sec"):
-                if key not in workout:
-                    errors.append(f"workouts[{idx}].{key} is required")
-            if "date" in workout:
-                try:
-                    date.fromisoformat(str(workout["date"]))
-                except ValueError:
-                    errors.append(f"workouts[{idx}].date must be YYYY-MM-DD")
+            errors.extend(_validate_workout(workout, idx))
+        if not errors:
+            ids = {str(w["workout_id"]) for w in workouts}
+            if len(ids) != len(workouts):
+                errors.append("Workout IDs must be unique")
+            export = plan.get("garmin_export")
+            if export is not None and (
+                not isinstance(export, dict)
+                or export.get("workouts") != [_garmin_export_workout(w) for w in workouts]
+            ):
+                errors.append(
+                    "garmin_export differs from reviewed workouts; remove it or regenerate it"
+                )
     return not errors, errors
 
 
@@ -293,30 +344,31 @@ def _steps_for_workout(kind: str, duration_min: int) -> list[dict[str, Any]]:
     cooldown = warmup
     main = max(5, duration_min - warmup - cooldown)
     if kind == "intervals":
-        interval = max(2, min(5, main // 6))
+        interval = max(1, min(5, main // 6))
         recovery = interval
         repeats = max(3, min(6, main // (interval + recovery)))
+        cooldown += main - repeats * (interval + recovery)
         return [
-            _step("warmup", warmup, "Z1-Z2"),
+            _step("warmup", warmup, "Z1"),
             {
                 "type": "repeat",
                 "repetitions": repeats,
                 "steps": [
-                    _step("interval", interval, "Z4-Z5"),
-                    _step("recovery", recovery, "Z1-Z2"),
+                    _step("interval", interval, "Z4"),
+                    _step("recovery", recovery, "Z1"),
                 ],
             },
             _step("cooldown", cooldown, "Z1"),
         ]
     if kind == "tempo":
         return [
-            _step("warmup", warmup, "Z1-Z2"),
+            _step("warmup", warmup, "Z1"),
             _step("tempo", main, "Z3"),
             _step("cooldown", cooldown, "Z1"),
         ]
     return [
         _step("warmup", warmup, "Z1"),
-        _step(kind, main, "Z1-Z2"),
+        _step(kind, main, "Z1" if kind == "recovery" else "Z2"),
         _step("cooldown", cooldown, "Z1"),
     ]
 
@@ -356,7 +408,7 @@ def _garmin_export_workout(workout: dict[str, Any]) -> dict[str, Any]:
         "sport": workout["sport"],
         "name": workout["title"],
         "duration_sec": workout["duration_sec"],
-        "steps": workout["steps"],
+        "steps": workout.get("steps", []),
     }
 
 
@@ -367,9 +419,11 @@ def _resolve_sport(requested: str, evidence: dict[str, Any]) -> str:
     activities = evidence.get("activities")
     if isinstance(activities, list):
         counts = Counter(
-            str(a.get("sport", "")).lower()
+            base
             for a in activities
-            if isinstance(a, dict) and str(a.get("sport", "")).lower() in _SUPPORTED_SPORTS
+            if isinstance(a, dict)
+            and (base := classify(a.get("sport"), a.get("sub_sport")).base_sport)
+            in _SUPPORTED_SPORTS
         )
         if counts:
             return counts.most_common(1)[0][0]
@@ -379,8 +433,12 @@ def _resolve_sport(requested: str, evidence: dict[str, Any]) -> str:
 def _resolve_training_days(
     days_per_week: int, available_days: list[str] | None, long_day: str | None
 ) -> list[int]:
-    if available_days:
+    if available_days is not None:
         parsed = sorted({_parse_weekday(d) for d in available_days})
+        if len(parsed) < days_per_week:
+            raise ValueError("Not enough distinct available_days for days_per_week")
+        if long_day and _parse_weekday(long_day) not in parsed:
+            raise ValueError("long_day must be one of available_days")
     else:
         parsed = [1, 3, 5, 6] if days_per_week >= 4 else [1, 3, 6]
     if long_day:
@@ -422,7 +480,7 @@ def _base_duration_minutes(evidence: dict[str, Any], sport: str, experience_leve
         for activity in activities:
             if not isinstance(activity, dict):
                 continue
-            if str(activity.get("sport", "")).lower() != sport:
+            if classify(activity.get("sport"), activity.get("sub_sport")).base_sport != sport:
                 continue
             duration = (
                 activity.get("duration")

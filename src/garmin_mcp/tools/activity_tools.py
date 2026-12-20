@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from garmin_analytics.config import Config, load_config
 from garmin_analytics.intraday import IntradayResult
 from garmin_analytics.intraday import activity_intraday as _activity_intraday
+from garmin_analytics.timeutil import local_iso, localize_fields
+from garmin_analytics.units import (
+    celsius_to,
+    format_pace,
+    labeled,
+    meters_to,
+    meters_to_elev,
+    mps_to_speed,
+)
 
 __all__ = [
     "activity_intraday",
+    "activity_payload",
     "get_activity",
     "recent_activities",
 ]
@@ -75,72 +85,75 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     return {k: row[k] for k in row.keys()}  # noqa: SIM118 -- sqlite3.Row needs keys()
 
 
-def _to_utc_iso(ts: Any) -> str | None:
-    """Normalize a naive UTC timestamp string to ISO-8601 with explicit ``+00:00``.
-
-    The warehouse stores ``activity.start_ts`` / ``end_ts`` as naive UTC
-    strings like ``"2026-05-30 22:30:51.000000"``. Returning that to an LLM
-    is ambiguous (no offset) and surprisingly easy to display as local
-    time. We always emit an unambiguous ISO-8601 UTC string instead.
-    Strings that already carry an offset (``Z`` or ``+HH:MM``) are
-    returned unchanged.
-    """
-    if ts is None or not isinstance(ts, str):
-        return None
-    text = ts.strip()
-    if not text:
-        return None
-    # Already has an explicit offset?
-    if text.endswith("Z"):
-        return text
-    tail = text[-6:]
-    if len(tail) == 6 and tail[0] in ("+", "-") and tail[3] == ":":
-        return text
-    if " " in text:
-        text = text.replace(" ", "T", 1)
-    return text + "+00:00"
-
-
-def _shift_to_local_iso(utc_iso: str, offset_hours: float) -> str | None:
-    """Render a UTC ISO-8601 string in the user's local time with offset suffix."""
-    try:
-        dt = datetime.fromisoformat(utc_iso)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    local_tz = timezone(timedelta(hours=offset_hours))
-    return dt.astimezone(local_tz).isoformat()
-
-
-def _annotate_timestamps(d: dict[str, Any]) -> dict[str, Any]:
-    """Rewrite naive UTC start_ts/end_ts to ISO-8601 and add *_local when tz known.
-
-    Operates in-place on the activity dict; returns the same dict for
-    convenience. Adds ``start_ts_local`` / ``end_ts_local`` only when
-    ``timezone_offset_hours`` is a real number (so consumers can detect
-    whether tz info was available).
-    """
-    offset = d.get("timezone_offset_hours")
-    try:
-        offset_f = float(offset) if offset is not None else None
-    except (TypeError, ValueError):
-        offset_f = None
-    for canon in ("start_ts", "end_ts"):
-        utc_iso = _to_utc_iso(d.get(canon))
-        if utc_iso is None:
-            continue
-        d[canon] = utc_iso
-        if offset_f is not None:
-            local_iso = _shift_to_local_iso(utc_iso, offset_f)
-            if local_iso is not None:
-                d[f"{canon}_local"] = local_iso
+def _annotate_timestamps(d: dict[str, Any], config: Config | None = None) -> dict[str, Any]:
+    localize_fields(d, config, "start_ts", "end_ts")
+    for key in ("start_ts", "end_ts"):
+        if d.get(key) is not None:
+            d[f"{key}_local"] = d[key]
     return d
 
 
-def _activity_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
-    """Same as ``_row_to_dict`` but normalizes activity-level timestamps."""
-    return _annotate_timestamps(_row_to_dict(row))
+_ACTIVITY_UNITS = {
+    "distance": "m",
+    "duration": "s",
+    "moving_time": "s",
+    "elevation_gain": "m",
+    "avg_hr": "bpm",
+    "max_hr": "bpm",
+    "avg_power": "W",
+    "training_load": "training_load",
+    "calories": "kcal",
+    "timezone_offset_hours": "h",
+    "moderate_intensity_minutes": "min",
+    "vigorous_intensity_minutes": "min",
+    **{f"hr_time_in_zone_{i}": "s" for i in range(1, 6)},
+}
+
+
+def display_measurement(metric: str, value: float, cfg: Config) -> dict[str, Any]:
+    units = cfg.units
+    if metric == "distance":
+        return labeled(meters_to(value, units.distance), units.distance)
+    if metric in {"altitude", "elevation_gain"}:
+        return labeled(meters_to_elev(value, units.elevation), units.elevation)
+    if metric == "temperature":
+        return labeled(celsius_to(value, units.temperature), units.temperature)
+    if metric == "speed":
+        return labeled(
+            mps_to_speed(value, units.distance), "mph" if units.distance == "mi" else "km/h"
+        )
+    raise ValueError(f"Unknown measurement: {metric}")
+
+
+def activity_payload(data: dict[str, Any], config: Config | None = None) -> dict[str, Any]:
+    """Expose explicit raw units alongside user-facing measurements."""
+    cfg = config or load_config()
+    _annotate_timestamps(data, cfg)
+    if "activity_id" in data:
+        data["id"] = data["activity_id"]
+    aliases = {
+        "distance": "distance_m",
+        "duration": "duration_s",
+        "moving_time": "moving_time_s",
+        "elevation_gain": "elevation_gain_m",
+        "avg_power": "avg_power_w",
+    }
+    for key, alias in aliases.items():
+        if key in data:
+            data[alias] = data[key]
+    data["units"] = {k: v for k, v in _ACTIVITY_UNITS.items() if k in data}
+    display = {
+        key: display_measurement(key, data[key], cfg)
+        for key in ("distance", "elevation_gain")
+        if data.get(key) is not None
+    }
+    seconds = data.get("moving_time") or data.get("duration")
+    if seconds and seconds > 0 and data.get("distance"):
+        speed = data["distance"] / seconds
+        display["speed"] = display_measurement("speed", speed, cfg)
+        display["pace"] = format_pace(speed, cfg)
+    data["display"] = display
+    return data
 
 
 def recent_activities(
@@ -149,6 +162,7 @@ def recent_activities(
     sport: str | None = None,
     n: int = 20,
     user_id: int | None = None,
+    config: Config | None = None,
 ) -> dict[str, Any]:
     """Return the N most recent activities as summary cards.
 
@@ -181,7 +195,7 @@ def recent_activities(
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY start_ts DESC LIMIT ?"
     params.append(min(max(1, n), 200))
-    rows = [_activity_row_to_dict(r) for r in conn.execute(sql, params)]
+    rows = [activity_payload(_row_to_dict(r), config) for r in conn.execute(sql, params)]
     return {"activities": rows, "count": len(rows)}
 
 
@@ -190,6 +204,7 @@ def get_activity(
     activity_id: int,
     *,
     include_laps: bool = True,
+    config: Config | None = None,
 ) -> dict[str, Any]:
     """Return a single activity's full summary (and optional laps).
 
@@ -201,15 +216,25 @@ def get_activity(
     row = conn.execute("SELECT * FROM v_activity WHERE activity_id = ?", (activity_id,)).fetchone()
     if row is None:
         return {"activity": None, "laps": []}
-    out: dict[str, Any] = {"activity": _activity_row_to_dict(row), "laps": []}
-    if include_laps and _has_table(conn, "activity_lap"):
+    out: dict[str, Any] = {"activity": activity_payload(_row_to_dict(row), config), "laps": []}
+    if include_laps and _has_table(conn, "activity_lap_metric"):
+        laps: dict[int, dict[str, Any]] = {}
+        for index, name, value, unit in conn.execute(
+            "SELECT lap_idx,name,value,units FROM activity_lap_metric WHERE activity_id = ? ORDER BY lap_idx",
+            (activity_id,),
+        ):
+            lap = laps.setdefault(index, {"lap_index": index, "units": {}})
+            lap[name] = value
+            lap["units"][name] = unit
+        out["laps"] = list(laps.values())
+    elif include_laps and _has_table(conn, "activity_lap"):
         lap_cols = _columns(conn, "activity_lap")
         lap_id_col = "activity_id" if "activity_id" in lap_cols else "id"
         lap_rows = conn.execute(
             f'SELECT * FROM activity_lap WHERE "{lap_id_col}" = ? ORDER BY lap_index',
             (activity_id,),
         ).fetchall()
-        out["laps"] = [_row_to_dict(r) for r in lap_rows]
+        out["laps"] = [_annotate_timestamps(_row_to_dict(r), config) for r in lap_rows]
     return out
 
 
@@ -221,6 +246,7 @@ def activity_intraday(
     grain_seconds: int | None = None,
     target_points: int = 500,
     prefer_downsampled: bool = False,
+    config: Config | None = None,
 ) -> dict[str, Any]:
     """Return per-second telemetry for one activity, capped at ~500 points/metric.
 
@@ -229,7 +255,8 @@ def activity_intraday(
     downsampled to ``target_points`` so the LLM context budget is safe.
     """
     chosen = metrics or ["heart_rate", "power", "cadence", "speed", "altitude"]
-    cap = min(target_points, 500)
+    cfg = config or load_config()
+    cap = min(target_points, cfg.mcp.max_points_per_series, 500)
     results = _activity_intraday(
         conn,
         activity_id,
@@ -240,7 +267,7 @@ def activity_intraday(
     )
     series: dict[str, Any] = {}
     for name, r in results.items():
-        series[name] = _intraday_to_payload(r)
+        series[name] = _intraday_to_payload(r, cfg)
     return {
         "activity_id": activity_id,
         "metrics_requested": chosen,
@@ -249,18 +276,36 @@ def activity_intraday(
     }
 
 
-def _intraday_to_payload(r: IntradayResult) -> dict[str, Any]:
+def _intraday_to_payload(r: IntradayResult, cfg: Config) -> dict[str, Any]:
+    units = {
+        "speed": "m/s",
+        "altitude": "m",
+        "distance": "m",
+        "temperature": "C",
+        "power": "W",
+        "cadence": "rpm",
+        "heart_rate": "bpm",
+        "position_lat": "semicircles",
+        "position_long": "semicircles",
+    }
+    samples = []
+    display_unit = units[r.metric]
+    for ts, value, *envelope in r.rows:
+        sample = {"ts": local_iso(ts, cfg), "value": float(value)}
+        if envelope:
+            sample["min"], sample["max"] = envelope
+        if r.metric in {"distance", "speed", "temperature", "altitude"}:
+            display = display_measurement(r.metric, value, cfg)
+            sample["display_value"] = display["value"]
+            display_unit = display["unit"]
+        samples.append(sample)
     return {
         "metric": r.metric,
         "grain_seconds": r.grain_seconds,
         "source": r.source,
         "points": r.points,
         "truncated": r.truncated,
-        "samples": [
-            {"ts": row[0], "value": float(row[1]) if row[1] is not None else None} for row in r.rows
-        ],
+        "units": units[r.metric],
+        "display_unit": display_unit,
+        "samples": samples,
     }
-
-
-# Suppress unused imports warning for symbols re-exported via __all__.
-_ = (date, datetime, timedelta)

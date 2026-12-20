@@ -23,7 +23,7 @@ import os
 import platform
 import shutil
 import subprocess
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +33,7 @@ from garmin_analytics.config import Config, load_config
 from garmin_analytics.diagnostics import check_oauth_tokens
 from garmin_analytics.logging_setup import read_last_sync_status
 from garmin_analytics.sync_lock import sync_lock
+from garmin_analytics.timeutil import UTC
 
 __all__ = ["render_sync_banner", "trigger_sync"]
 

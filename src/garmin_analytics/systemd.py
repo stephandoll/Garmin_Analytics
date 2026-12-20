@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -87,9 +88,32 @@ def _units(cfg: Config, args: argparse.Namespace) -> dict[str, str]:
     return {f"{name}.service": service, f"{name}.timer": timer}
 
 
-def _install(units: dict[str, str], *, enable: bool) -> None:
+def _unit_dir() -> Path:
     config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    directory = config_home / "systemd/user"
+    return config_home / "systemd/user"
+
+
+def _preserve_mount_options(args: argparse.Namespace) -> None:
+    service = _unit_dir() / "garmin-analytics-backup.service"
+    if not service.is_file() or service.is_symlink():
+        return
+    text = service.read_text(encoding="utf-8")
+    if not text.startswith(_HEADER):
+        return
+    for line in text.splitlines():
+        if line.startswith("After=") and line != "After=garmin-analytics-sync.service":
+            args.after = args.after or line.removeprefix("After=")
+        if line.startswith("ExecStart=") and not args.require_mount:
+            command = shlex.split(line.removeprefix("ExecStart="))
+            if "--require-mount" in command:
+                pos = command.index("--require-mount") + 1
+                if pos >= len(command):
+                    raise ValueError("Missing mount path in installed backup service")
+                args.require_mount = command[pos].replace("%%", "%").replace("$$", "$")
+
+
+def _install(units: dict[str, str], *, enable: bool) -> None:
+    directory = _unit_dir()
     directory.mkdir(parents=True, exist_ok=True)
     for name in units:
         path = directory / name
@@ -137,6 +161,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.job == "sync" and not args.install_only and check_oauth_tokens().status != "ok":
         parser.error("run ./scripts/bash/auth.sh before enabling scheduled sync")
     try:
+        if args.job == "backup":
+            _preserve_mount_options(args)
         _install(_units(load_config(), args), enable=not args.install_only)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Unable to install {args.job} timer: {exc}", file=sys.stderr)

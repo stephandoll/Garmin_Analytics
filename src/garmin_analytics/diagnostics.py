@@ -31,11 +31,13 @@ import subprocess
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
 from garmin_mcp import configgen
+
+from .timeutil import UTC
 
 __all__ = [
     "REQUIRED_PYTHON",
@@ -245,7 +247,9 @@ def check_warehouse(db_path: Path | None) -> Check:
 
 
 def check_oauth_tokens(tokens_root: Path | None = None) -> Check:
-    """Look for at least one Garmin OAuth token under ~/.garminconnect."""
+    """Require an unambiguous account, checking file presence only."""
+    from .config import load_config
+
     root = tokens_root or (Path.home() / ".garminconnect")
     auth = "garmin auth" if platform.system() == "Windows" else _script("auth")
     if not root.is_dir():
@@ -254,7 +258,15 @@ def check_oauth_tokens(tokens_root: Path | None = None) -> Check:
             "warn",
             f"{root} does not exist; run `{auth}` to authenticate",
         )
-    token_files = [p for p in root.glob("*/garmin_tokens.json") if p.is_file()]
+    user_id = load_config().user.user_id
+    pattern = f"{user_id}/garmin_tokens.json" if user_id is not None else "*/garmin_tokens.json"
+    token_files = [p for p in root.glob(pattern) if p.is_file()]
+    if user_id is None and (
+        len(token_files) > 1 or (token_files and (root / "garmin_tokens.json").is_file())
+    ):
+        return Check(
+            "oauth", "fail", "Multiple Garmin logins found. Set [user].user_id to select one."
+        )
     if not token_files:
         return Check("oauth", "warn", f"no garmin_tokens.json under {root}; run `{auth}`")
     return Check("oauth", "ok", f"found {len(token_files)} token file(s) under {root}")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -10,6 +10,7 @@ import pytest
 
 from garmin_analytics import config as config_mod
 from garmin_analytics.timeutil import (
+    UTC,
     day_range,
     ensure_aware,
     iter_days,
@@ -40,9 +41,8 @@ def test_user_tz_returns_configured_zone(tmp_path: Path):
 
 
 def test_user_tz_raises_on_invalid(tmp_path: Path):
-    cfg = config_mod.load_config(_write_config(tmp_path, tz="Mars/Olympus"))
-    with pytest.raises(ValueError, match="Invalid timezone"):
-        user_tz(cfg)
+    with pytest.raises(config_mod.ConfigError, match="Invalid timezone"):
+        config_mod.load_config(_write_config(tmp_path, tz="Mars/Olympus"))
 
 
 def test_ensure_aware_adds_utc_to_naive():

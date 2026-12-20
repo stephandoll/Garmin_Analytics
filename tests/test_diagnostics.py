@@ -6,9 +6,10 @@ import json
 import os
 import sqlite3
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from garmin_analytics import diagnostics
+from garmin_analytics.timeutil import UTC
 
 
 def test_check_python_version_ok():

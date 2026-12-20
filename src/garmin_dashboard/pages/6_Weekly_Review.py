@@ -51,7 +51,7 @@ kpi_cols[1].metric(
     format_distance(review.total_distance_m, cfg) if review.total_distance_m else "—",
 )
 kpi_cols[2].metric(
-    "Moving time",
+    "Moving time (total if unavailable)",
     f"{review.total_duration_s / 3600:.1f} h" if review.total_duration_s else "—",
 )
 kpi_cols[3].metric(
@@ -149,9 +149,10 @@ bullets = [
     f"- Moving time: **{review.total_duration_s / 3600:.1f} hours**, training load: **{review.total_training_load:.0f}**",
 ]
 if review.avg_sleep_score is not None:
-    bullets.append(
-        f"- Avg sleep score **{review.avg_sleep_score:.0f}** ({review.avg_sleep_hours:.1f} h/night)"
+    duration = (
+        f" ({review.avg_sleep_hours:.1f} h/night)" if review.avg_sleep_hours is not None else ""
     )
+    bullets.append(f"- Avg sleep score **{review.avg_sleep_score:.0f}**{duration}")
 if review.avg_stress is not None:
     bullets.append(f"- Avg stress **{review.avg_stress:.0f}** / 100")
 if review.avg_resting_hr is not None:

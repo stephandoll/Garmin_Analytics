@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from tzlocal import get_localzone_name
 
 from . import config as config_mod
 from . import diagnostics
@@ -202,7 +205,15 @@ def ensure_config_file(repo_root: Path, *, force: bool = False) -> Path:
         return target
     if not example.exists():
         raise FileNotFoundError(f"Example config not found at {example}")
-    shutil.copy2(example, target)
+    template = example.read_text(encoding="utf-8")
+    template = re.sub(
+        r'^timezone\s*=\s*"[^"]+"',
+        f'timezone = "{get_localzone_name()}"',
+        template,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    target.write_text(template, encoding="utf-8")
     return target
 
 
@@ -230,7 +241,7 @@ def step_restore_backup(ctx: BootstrapContext) -> StepResult:
     cfg = config_mod.load_config()
     archive = str(ctx.restore_from.expanduser())
     if platform.system() == "Windows":
-        cmd = _script(ctx, "restore", "-ZipPath", archive, "-Destination", str(cfg.data_dir))
+        cmd = _script(ctx, "restore", "-ZipPath", archive)
     else:
         cmd = _script(ctx, "restore", "--zip", archive)
     rc = ctx.runner(cmd)

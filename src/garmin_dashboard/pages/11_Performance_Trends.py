@@ -7,12 +7,13 @@ from datetime import date, timedelta
 
 import streamlit as st
 
+from garmin_analytics.sport_taxonomy import classify
 from garmin_analytics.units import (
     format_distance,
     format_elevation,
+    format_pace,
     meters_to,
     mps_to_speed,
-    seconds_per_distance,
 )
 from garmin_dashboard._data import (
     cache_mtime,
@@ -180,8 +181,9 @@ summary_cols[2].metric(
 )
 latest = performance.iloc[-1]
 if "run" in sport.lower():
-    pace_min = seconds_per_distance(float(latest["adjusted_speed_mps"]), cfg.units.pace) / 60.0
-    summary_cols[3].metric("Latest adjusted pace", f"{pace_min:.2f} {cfg.units.pace}")
+    summary_cols[3].metric(
+        "Latest adjusted pace", format_pace(float(latest["adjusted_speed_mps"]), cfg)
+    )
 else:
     speed = mps_to_speed(float(latest["adjusted_speed_mps"]), cfg.units.distance)
     unit = "mph" if cfg.units.distance == "mi" else "km/h"
@@ -200,11 +202,21 @@ st.plotly_chart(
 )
 
 st.subheader("Efficiency factor trend")
-st.plotly_chart(efficiency_factor_trend_chart(performance), width="stretch")
+speed_rows = performance["efficiency_unit"] == "(m/s)/bpm"
+performance.loc[speed_rows, ["efficiency_factor", "smoothed_efficiency_factor"]] *= mps_to_speed(
+    1.0, cfg.units.distance
+)
+performance.loc[speed_rows, "efficiency_unit"] = (
+    "mph/bpm" if cfg.units.distance == "mi" else "(km/h)/bpm"
+)
+for ef_unit, cohort_ef in performance.groupby("efficiency_unit"):
+    chart = efficiency_factor_trend_chart(cohort_ef)
+    chart.update_yaxes(title=f"Efficiency ({ef_unit})")
+    st.plotly_chart(chart, width="stretch", key=f"ef-{ef_unit}")
 
 st.markdown("---")
 st.subheader("Peak performance curve")
-if "cycl" in sport.lower() or "bike" in sport.lower():
+if classify(sport).base_sport == "cycling":
     peak_curve = load_peak_power_curve(mtime)
     st.plotly_chart(peak_power_curve_chart(peak_curve), width="stretch")
     st.caption("Cycling power-duration bests compare recent 30/90/365-day windows.")
@@ -244,7 +256,7 @@ cohort = performance.copy()
 cohort["distance_bucket"] = (cohort["distance_m"] / 5000.0).round() * 5.0
 cohort["elevation_bucket"] = (cohort["elevation_gain_m"] / 100.0).round() * 100.0
 cohort_summary = (
-    cohort.groupby(["distance_bucket", "elevation_bucket"], dropna=False)
+    cohort.groupby(["distance_bucket", "elevation_bucket", "efficiency_unit"], dropna=False)
     .agg(
         activities=("activity_id", "count"),
         first_day=("day", "min"),
@@ -279,6 +291,7 @@ else:
             "first_day": "First",
             "last_day": "Latest",
             "median_efficiency": "Median EF",
+            "efficiency_unit": "EF unit",
         }
     )
     st.dataframe(
@@ -291,6 +304,7 @@ else:
                 "Latest",
                 "Median speed",
                 "Median EF",
+                "EF unit",
             ]
         ],
         hide_index=True,
@@ -324,6 +338,7 @@ detail = performance[
         "avg_power",
         "training_load",
         "efficiency_factor",
+        "efficiency_unit",
     ]
 ].copy()
 detail["Distance"] = detail["distance_m"].map(lambda value: format_distance(float(value), cfg))
@@ -339,6 +354,7 @@ detail = detail.rename(
         "avg_power": "Avg power",
         "training_load": "Load",
         "efficiency_factor": "Efficiency",
+        "efficiency_unit": "EF unit",
     }
 )
 display_cols = [
@@ -351,6 +367,7 @@ display_cols = [
     "Avg power",
     "Load",
     "Efficiency",
+    "EF unit",
 ]
 numeric_cols = ["Avg HR", "Avg power", "Load", "Efficiency"]
 detail[numeric_cols] = detail[numeric_cols].round(2)

@@ -80,6 +80,76 @@ def test_load_personal_records_returns_fixture_records(warehouse_env: Path):
     assert timestamps == sorted(timestamps, reverse=True)
 
 
+def test_local_dates_and_recovery_agree_across_pages(warehouse_env, monkeypatch):
+    day = date(2024, 6, 2)
+    monkeypatch.setattr(_data, "local_today", lambda cfg=None: day)
+    with sqlite3.connect(warehouse_env / "garmin_data.db") as conn:
+        conn.executescript("""
+        ALTER TABLE activity ADD COLUMN timezone_offset_hours REAL;
+        INSERT INTO activity(id,user_id,sport,start_ts,duration,moving_time,distance,max_hr,timezone_offset_hours)
+            VALUES(100,1,'cycling','2024-06-03 01:30:00',3600,3000,1609.344,140,2);
+        ALTER TABLE sleep ADD COLUMN end_ts TEXT;
+        ALTER TABLE sleep ADD COLUMN resting_heart_rate INTEGER;
+        UPDATE sleep SET end_ts='2024-06-02 14:00:00',resting_heart_rate=54 WHERE sleep_date='2024-06-02';
+        DELETE FROM body_battery;
+        INSERT INTO body_battery VALUES (1,'2024-06-02 14:00:00',90),(1,'2024-06-03 02:00:00',20);
+        UPDATE personal_record SET achieved_ts='2024-06-03 01:30:00';
+        """)
+    key = _data.cache_mtime()
+    assert _data.load_personal_records(key)[0].achieved_ts.date() == day
+    rollup = _data.load_recent_health_summary(key, days=1)[0]
+    assert (rollup.resting_hr, rollup.body_battery_wake) == (54, 90)
+    assert _data.load_daily_health_history(key, days=1).at[day, "body_battery_min"] == 20
+    weekly = _data.load_weekly_volume(key, weeks=1)
+    assert weekly["week"].tolist() == [date(2024, 5, 27)]
+    markers = _data.load_zone_recovery_activity_days(key, weeks=1, end_date=day)
+    assert markers["day"].tolist() == [day]
+    assert _data.load_weekly_review(key, date(2024, 5, 27)).total_duration_s == 3000
+    assert _data.load_ctl_atl_tsb(key, days=1).dates == (day,)
+    monkeypatch.setattr(_data, "local_today", lambda cfg=None: day + timedelta(days=1))
+    assert key != _data.cache_mtime()
+    assert _data.load_ctl_atl_tsb(key, days=1).dates == (day + timedelta(days=1),)
+
+
+def test_repeated_hour_has_distinct_offsets(warehouse_env):
+    with sqlite3.connect(warehouse_env / "garmin_data.db") as conn:
+        conn.executemany(
+            "INSERT INTO heart_rate(user_id,ts,heart_rate) VALUES(1,?,60)",
+            [("2024-11-03 08:30:00",), ("2024-11-03 09:30:00",)],
+        )
+    result = _data.load_daily_intraday_local(_data.cache_mtime(), date(2024, 11, 3), "heart_rate")
+    assert [ts for ts, _ in result.rows] == [
+        "2024-11-03T01:30:00-07:00",
+        "2024-11-03T01:30:00-08:00",
+    ]
+
+
+def test_two_same_day_courses_and_fractional_percentages():
+    events = _data._event_day_rows(
+        [{"event_date": "2024-06-02", "course_id": key} for key in ("a", "b")]
+    )
+    details = {
+        key: {
+            "distance_m": 1000,
+            "unpavedPercentage": 0.5,
+            "route_points_json": json.dumps([{"lat": 10, "lon": x}, {"lat": 10, "lon": x + 1}]),
+            "elevation_profile_json": json.dumps(
+                [{"distance_m": 0, "elevation_m": 10}, {"distance_m": 1000, "elevation_m": 20}]
+            ),
+        }
+        for key, x in (("a", 1), ("b", 3))
+    }
+    rows = _data._attach_course_details(events, details)
+    combined = _data.build_combined_course(rows)
+    assert combined.gpx_text.count("<trkpt") == 4
+    assert combined.profile[-1]["distance_m"] == 2000
+    assert rows.iloc[0]["unpaved_distance_m"] == 10
+    assert (
+        _data._course_surface_metrics({"distance_m": 1000, "unpavedFraction": 0.5})["unpaved_pct"]
+        == 50
+    )
+
+
 def test_load_tour_training_progress_uses_manual_targets(warehouse_env: Path):
     mtime = _data.cache_mtime()
     result = _data.load_tour_training_progress(
@@ -773,7 +843,14 @@ def test_load_daily_health_history_returns_dataframe(warehouse_env: Path):
     mtime = _data.cache_mtime()
     df = _data.load_daily_health_history(mtime, days=365)
     assert isinstance(df, pd.DataFrame)
-    expected = {"avg_stress", "body_battery_wake", "resting_hr", "sleep_score", "sleep_hours"}
+    expected = {
+        "avg_stress",
+        "body_battery_wake",
+        "body_battery_min",
+        "resting_hr",
+        "sleep_score",
+        "sleep_hours",
+    }
     assert set(df.columns) == expected
 
 
@@ -791,6 +868,7 @@ def test_load_daily_health_history_missing_db_returns_empty(
     assert set(df.columns) == {
         "avg_stress",
         "body_battery_wake",
+        "body_battery_min",
         "resting_hr",
         "sleep_score",
         "sleep_hours",

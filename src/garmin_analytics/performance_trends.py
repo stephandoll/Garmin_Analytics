@@ -8,6 +8,8 @@ from datetime import date
 from statistics import median
 from typing import Any
 
+from .sport_taxonomy import classify
+
 __all__ = [
     "PerformancePoint",
     "activity_performance_points",
@@ -43,6 +45,7 @@ class PerformancePoint:
     adjusted_speed_mps: float
     weather_adjusted_speed_mps: float
     efficiency_factor: float | None
+    efficiency_unit: str
     smoothed_speed_mps: float | None = None
     smoothed_adjusted_speed_mps: float | None = None
     smoothed_weather_adjusted_speed_mps: float | None = None
@@ -197,6 +200,9 @@ def activity_performance_points(
                     avg_hr=avg_hr,
                     avg_power=avg_power,
                 ),
+                efficiency_unit="W/bpm"
+                if _is_cycling(sport) and avg_power and avg_power > 0
+                else "(m/s)/bpm",
             )
         )
 
@@ -206,7 +212,12 @@ def activity_performance_points(
     smooth_weather = rolling_median(
         [p.weather_adjusted_speed_mps for p in points], smoothing_window
     )
-    smooth_efficiency = rolling_median([p.efficiency_factor for p in points], smoothing_window)
+    smooth_efficiency: list[float | None] = [None] * len(points)
+    for unit in {p.efficiency_unit for p in points}:
+        indices = [i for i, point in enumerate(points) if point.efficiency_unit == unit]
+        medians = rolling_median([points[i].efficiency_factor for i in indices], smoothing_window)
+        for index, value in zip(indices, medians, strict=True):
+            smooth_efficiency[index] = value
     return [
         PerformancePoint(
             **{
@@ -240,6 +251,7 @@ def _point_dict(point: PerformancePoint) -> dict[str, Any]:
         "adjusted_speed_mps": point.adjusted_speed_mps,
         "weather_adjusted_speed_mps": point.weather_adjusted_speed_mps,
         "efficiency_factor": point.efficiency_factor,
+        "efficiency_unit": point.efficiency_unit,
     }
 
 
@@ -264,5 +276,4 @@ def _float(value: Any) -> float | None:
 
 
 def _is_cycling(sport: str) -> bool:
-    lowered = sport.lower()
-    return "cycl" in lowered or "bike" in lowered
+    return classify(sport).base_sport == "cycling"

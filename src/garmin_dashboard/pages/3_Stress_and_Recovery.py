@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
@@ -42,14 +44,15 @@ st.subheader("Daily averages")
 kpi_cols = st.columns(4)
 metric_specs = [
     ("avg_stress", "Avg stress", "low is better"),
-    ("body_battery_wake", "Body battery min", "higher is better"),
+    ("body_battery_min", "Body battery min", "higher is better"),
     ("resting_hr", "Resting HR", "lower is better"),
     ("sleep_score", "Sleep score", "higher is better"),
 ]
 for (col_name, label, hint), kpi_col in zip(metric_specs, kpi_cols, strict=False):
-    series = df_plot[col_name].dropna()
+    series = df[col_name].dropna()
     value = "—" if series.empty else f"{series.iloc[-1]:.0f}"
-    delta = None if series.size < 8 else f"{series.iloc[-1] - series.iloc[-8]:+.0f} vs 7d ago"
+    previous = series.get(series.index[-1] - timedelta(days=7)) if not series.empty else None
+    delta = None if previous is None else f"{series.iloc[-1] - previous:+.0f} vs 7d ago"
     kpi_col.metric(label=label, value=value, delta=delta, help=hint)
 
 # ---- Stress timeline ----
@@ -64,7 +67,7 @@ else:
     fig.add_hrect(y0=50, y1=75, fillcolor="orange", opacity=0.05, line_width=0)
     fig.add_hrect(y0=75, y1=100, fillcolor="red", opacity=0.05, line_width=0)
     fig.update_layout(height=320, margin={"l": 10, "r": 10, "t": 10, "b": 10})
-    st.plotly_chart(fig, width='stretch')
+    st.plotly_chart(fig, width="stretch")
 
 # ---- Resting HR & body battery ----
 left, right = st.columns(2)
@@ -82,17 +85,17 @@ with left:
         )
         fig.add_trace(go.Scatter(x=rhr_df["Day"], y=baseline, name="14d baseline", mode="lines"))
         fig.update_layout(height=300, margin={"l": 10, "r": 10, "t": 10, "b": 10})
-        st.plotly_chart(fig, width='stretch')
+        st.plotly_chart(fig, width="stretch")
 
 with right:
     st.subheader("Body battery minimum")
-    bb_df = df_plot[["Day", "body_battery_wake"]].dropna()
+    bb_df = df_plot[["Day", "body_battery_min"]].dropna()
     if bb_df.empty:
         st.info("No body-battery data in this window.")
     else:
-        fig = px.area(bb_df, x="Day", y="body_battery_wake")
+        fig = px.area(bb_df, x="Day", y="body_battery_min")
         fig.update_layout(height=300, margin={"l": 10, "r": 10, "t": 10, "b": 10})
-        st.plotly_chart(fig, width='stretch')
+        st.plotly_chart(fig, width="stretch")
 
 # ---- Sleep ----
 st.subheader("Sleep quality")
@@ -128,6 +131,6 @@ else:
         yaxis2={"title": "Hours", "overlaying": "y", "side": "right"},
         legend={"orientation": "h", "y": 1.05},
     )
-    st.plotly_chart(fig, width='stretch')
+    st.plotly_chart(fig, width="stretch")
 
 st.caption("Tip: shorten the window to see week-over-week movement; lengthen it to spot trends.")

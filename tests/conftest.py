@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,7 @@ import pytest
 from garmin_analytics import config as config_mod
 from garmin_analytics import db as db_mod
 from garmin_analytics import schema as schema_mod
+from garmin_analytics.timeutil import UTC
 
 FIXTURE_DB = Path(__file__).resolve().parent / "fixtures" / "garmin_sample.db"
 
@@ -140,12 +141,17 @@ def warehouse_config(
 
 
 @pytest.fixture(autouse=True)
-def _reset_module_state(monkeypatch: pytest.MonkeyPatch):
+def _reset_module_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """Ensure each test starts with a clean lru_cache and DB-init set."""
     config_mod.load_config.cache_clear()
     db_mod._INITIALIZED.clear()
     schema_mod.invalidate_schema_cache()
     monkeypatch.delenv("GARMIN_ANALYTICS_CONFIG", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        config_mod, "default_config_path", lambda: tmp_path / "garmin_analytics.toml"
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     yield
 
 

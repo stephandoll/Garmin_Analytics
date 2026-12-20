@@ -123,7 +123,8 @@ underlying filesystem if the mount is unavailable.
 ```
 
 Both installers accept `--install-only` to stage units without enabling
-them. Re-run with the same options to update generated units. Persistent
+them. Reinstalling a managed backup job preserves its existing mount check
+and provider ordering unless replaced explicitly. Persistent
 timers catch up when the user manager next runs, typically at login; these
 scripts do not enable lingering. Inspect, start on demand, or disable:
 

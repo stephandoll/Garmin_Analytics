@@ -41,7 +41,7 @@ if series.dates:
     cols[0].metric("CTL (fitness)", f"{series.ctl[-1]:.1f}")
     cols[1].metric("ATL (fatigue)", f"{series.atl[-1]:.1f}")
     cols[2].metric("TSB (form)", f"{series.tsb[-1]:+.1f}")
-    st.plotly_chart(ctl_atl_tsb_chart(series), width='stretch')
+    st.plotly_chart(ctl_atl_tsb_chart(series), width="stretch")
     st.caption(
         "CTL = 42-day EWMA of training load (fitness). "
         "ATL = 7-day EWMA (fatigue). "
@@ -58,7 +58,7 @@ unit_label = cfg.units.distance
 to_user = partial(meters_to, unit=unit_label)
 st.plotly_chart(
     weekly_volume_chart(weekly, distance_to_user_units=to_user, unit_label=unit_label),
-    width='stretch',
+    width="stretch",
 )
 
 if not weekly.empty:
@@ -72,5 +72,5 @@ if not weekly.empty:
     st.dataframe(
         [{"Sport": s, f"Distance ({unit_label})": f"{v:.1f}"} for s, v in total_per_sport.items()],
         hide_index=True,
-        width='stretch',
+        width="stretch",
     )

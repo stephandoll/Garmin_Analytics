@@ -148,7 +148,11 @@ def _hr_zones_at(
     if row is None:
         return None
     max_hr = _row_int(row, "max_hr")
-    lthr = _row_int(row, "lthr") or _row_int(row, "lactate_threshold_hr")
+    lthr = (
+        _row_int(row, "lactate_threshold_heart_rate")
+        or _row_int(row, "lthr")
+        or _row_int(row, "lactate_threshold_hr")
+    )
     rhr = _row_int(row, "resting_hr") or 60
     if max_hr is None or lthr is None:
         return None
@@ -177,7 +181,7 @@ def _power_zones_at(
     row = _fetch_user_profile(conn, user_id)
     if row is None:
         return None
-    ftp = _row_int(row, "ftp")
+    ftp = _row_int(row, "ftp_watts") or _row_int(row, "ftp")
     if ftp is None:
         return None
     if _conn_has_table(conn, "training_load"):
@@ -189,10 +193,15 @@ def _power_zones_at(
 
 
 def _fetch_user_profile(conn: sqlite3.Connection, user_id: int | None) -> sqlite3.Row | None:
+    order = (
+        " ORDER BY latest DESC"
+        if any(row[1] == "latest" for row in conn.execute("PRAGMA table_info(user_profile)"))
+        else ""
+    )
     if user_id is None:
-        return conn.execute("SELECT * FROM user_profile LIMIT 1").fetchone()
+        return conn.execute(f"SELECT * FROM user_profile{order} LIMIT 1").fetchone()
     return conn.execute(
-        "SELECT * FROM user_profile WHERE user_id = ? LIMIT 1", (user_id,)
+        f"SELECT * FROM user_profile WHERE user_id = ?{order} LIMIT 1", (user_id,)
     ).fetchone()
 
 

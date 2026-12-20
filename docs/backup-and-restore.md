@@ -53,7 +53,10 @@ desync, and Garmin's own data retention has changed over the years
    destination and compare the ZIP hashes before renaming to `.zip`.
 4. **Rotation.** `--keep-last N` (default 10) prunes older backups in
    the same destination matching `garmin_backup_*.zip`. Never touches
-   files that don't match.
+   files that don't match. A DB-only run also retains the last full
+   backup even if it falls outside the window. Missing or empty raw
+   storage fails a full backup before rotation; use `--db-only` explicitly
+   for a database snapshot.
 
 ## CLI usage
 

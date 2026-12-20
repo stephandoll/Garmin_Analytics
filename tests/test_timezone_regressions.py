@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 
 import pytest
 
 from garmin_analytics.config import Config, load_config
 from garmin_analytics.intraday import read_daily_metric
 from garmin_analytics.queries import activities_in_range
+from garmin_analytics.timeutil import UTC
 from garmin_analytics.weather import activities_missing_weather
 from garmin_analytics.zones import zones_at
 from garmin_mcp.tools import fitness_tools, power_tools

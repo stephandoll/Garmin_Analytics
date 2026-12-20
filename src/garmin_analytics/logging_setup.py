@@ -35,11 +35,12 @@ import socket
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
 from .config import Config, LoggingConfig, load_config
+from .timeutil import UTC
 
 __all__ = [
     "RUN_SUMMARY_EVENT",

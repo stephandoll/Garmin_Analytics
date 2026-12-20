@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import timedelta
 
 import pandas as pd
@@ -66,7 +67,7 @@ def _weekly_target_chart(weekly: pd.DataFrame, *, target_distance_m: float) -> g
 def _scenario_rows(current_ctl: float | None, weekly_load: float | None) -> list[dict[str, str]]:
     if current_ctl is None:
         return []
-    baseline = weekly_load if weekly_load is not None else current_ctl * 7 / 42
+    baseline = weekly_load if weekly_load is not None else current_ctl * 7
     scenarios = [
         ("Maintain", baseline, "Hold current fitness while managing freshness."),
         ("Conservative build", baseline * 1.08, "Small sustainable weekly load increase."),
@@ -75,7 +76,8 @@ def _scenario_rows(current_ctl: float | None, weekly_load: float | None) -> list
     ]
     rows = []
     for name, load, note in scenarios:
-        projected_ctl = current_ctl + (load - current_ctl) * 0.08
+        # Seven daily EWMA steps at a constant daily load (42-day CTL).
+        projected_ctl = current_ctl + (load / 7.0 - current_ctl) * (1 - math.exp(-7 / 42))
         rows.append(
             {
                 "Scenario": name,
@@ -113,7 +115,8 @@ current_ctl = fitness.ctl[-1] if fitness.ctl else None
 current_tsb = fitness.tsb[-1] if fitness.tsb else None
 recent_weekly_load = None
 if not risk.empty and "weekly_load" in risk:
-    loads = pd.to_numeric(risk["weekly_load"], errors="coerce").dropna()
+    complete = risk[risk["week"] + timedelta(days=6) <= local_today(cfg)]
+    loads = pd.to_numeric(complete["weekly_load"], errors="coerce").dropna()
     if not loads.empty:
         recent_weekly_load = float(loads.tail(4).mean())
 
@@ -164,7 +167,9 @@ if items:
                 "Date": item.get("date"),
                 "Title": item.get("title") or item.get("workout_type"),
                 "Sport": item.get("sport"),
-                "Duration": item.get("duration_sec"),
+                "Duration (min)": round(item["duration_sec"] / 60, 1)
+                if item.get("duration_sec")
+                else None,
                 "Distance": (
                     format_distance(float(item["distance_m"]), cfg)
                     if item.get("distance_m")

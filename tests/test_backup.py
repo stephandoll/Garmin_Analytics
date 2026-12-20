@@ -166,6 +166,17 @@ class TestCreateBackup:
 
 
 class TestRotation:
+    def test_missing_raw_source_never_rotates_last_complete_backup(self, warehouse, tmp_path):
+        dest = tmp_path / "archives"
+        old = create_backup(warehouse, dest, keep_last=1)
+        previous = old.path.rename(dest / "garmin_backup_20000101_000000.zip")
+        warehouse.raw_files_dir.rename(tmp_path / "unmounted")
+        with pytest.raises(FileNotFoundError, match="raw directory"):
+            create_backup(warehouse, dest, keep_last=1)
+        assert list_backups(dest) == [previous]
+        snapshot = create_backup(warehouse, dest, keep_last=1, db_only=True)
+        assert list_backups(dest) == [snapshot.path, previous]
+
     def test_keeps_only_last_n(self, warehouse, tmp_path, monkeypatch):
         dest = tmp_path / "rot"
         dest.mkdir()

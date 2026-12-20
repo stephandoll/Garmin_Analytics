@@ -5,6 +5,11 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from garmin_analytics.config import Config, load_config
+from garmin_analytics.timeutil import localize_fields
+
+from .activity_tools import display_measurement
+
 __all__ = ["list_personal_records"]
 
 
@@ -13,6 +18,7 @@ def list_personal_records(
     *,
     sport: str | None = None,
     user_id: int | None = None,
+    config: Config | None = None,
 ) -> dict[str, Any]:
     """Return all-time bests from the ``v_personal_record`` view.
 
@@ -38,7 +44,17 @@ def list_personal_records(
     sql += " ORDER BY achieved_ts DESC"
     rows = [{k: r[k] for k in r.keys()} for r in conn.execute(sql, params)]  # noqa: SIM118 -- sqlite3.Row needs keys()
     grouped: dict[str, list[dict[str, Any]]] = {}
+    cfg = config or load_config()
     for r in rows:
+        localize_fields(r, cfg, "achieved_ts")
+        if r.get("unit") == "m" and r["value"] is not None:
+            category = (r.get("category") or "").lower()
+            metric = (
+                "elevation_gain"
+                if any(word in category for word in ("ascent", "climb", "elev", "descent"))
+                else "distance"
+            )
+            r["display"] = display_measurement(metric, r["value"], cfg)
         grouped.setdefault(str(r.get("sport") or "unknown"), []).append(r)
     return {"records": rows, "count": len(rows), "by_sport": grouped}
 

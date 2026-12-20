@@ -6,6 +6,8 @@ garmin_data.db-journal
 garmin_files/
 logs/
 training_plans/
+exports/courses/
+exports/garmin-fitness-insights.html*
 
 # Backups produced by scripts/backup.ps1
 garmin_backup_*.zip

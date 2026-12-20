@@ -53,6 +53,8 @@ def test_backup_preserves_mount_guard_at_execution(manager, tmp_path, monkeypatc
         "OnCalendar=Sun *-*-* 03:30:00" in (directory / "garmin-analytics-backup.timer").read_text()
     )
     assert calls[-1] == ["systemctl", "--user", "enable", "--now", "garmin-analytics-backup.timer"]
+    assert systemd.main(["backup", "--install-only"]) == 0
+    assert (directory / "garmin-analytics-backup.service").read_text() == service
 
 
 def test_existing_unmanaged_timer_prevents_partial_install(manager):

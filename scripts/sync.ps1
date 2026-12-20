@@ -96,31 +96,14 @@ if (-not (Test-Path $Venv)) {
     exit 2
 }
 
-$rawFilesDir = Join-Path $RepoRoot "garmin_files"
-try {
-    $resolvedRawFilesDir = & $Venv -c "from garmin_analytics.config import load_config; print(load_config().raw_files_dir)" 2>$null
-    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($resolvedRawFilesDir)) {
-        $rawFilesDir = $resolvedRawFilesDir.Trim()
-    }
-} catch {
-    # Keep repo-relative fallback.
-}
+$paths = & $Venv -c "import json; from garmin_analytics.config import load_config; c=load_config(); c.validate_extraction_paths(); print(json.dumps([str(c.db_path),str(c.raw_files_dir),str(c.log_dir)]))"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$dbPath, $rawFilesDir, $logDir = $paths | ConvertFrom-Json
 
 if (-not (Test-Path $rawFilesDir)) {
     New-Item -ItemType Directory -Path $rawFilesDir -Force | Out-Null
 }
 
-# Resolve the configured log directory (falls back to <repo>\logs) so the
-# captured garmin extract output lands next to sync.log.
-$logDir = Join-Path $RepoRoot "logs"
-try {
-    $resolvedLogDir = & $Venv -c "from garmin_analytics.config import load_config; print(load_config().log_dir)" 2>$null
-    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($resolvedLogDir)) {
-        $logDir = $resolvedLogDir.Trim()
-    }
-} catch {
-    # Keep repo-relative fallback.
-}
 if (-not (Test-Path $logDir)) {
     New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 }
@@ -177,7 +160,8 @@ if (-not $Force -and $MinIntervalMinutes -gt 0) {
 from __future__ import annotations
 
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
+from garmin_analytics.timeutil import UTC
 
 from garmin_analytics.config import load_config
 from garmin_analytics.logging_setup import read_last_sync_status
@@ -307,7 +291,7 @@ for ($attempt = 1; $attempt -le $attempts; $attempt++) {
         $prevErrorAction = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            & $Venv -m garmin_analytics.extract --start-date $startDate --end-date $endDate @retentionArgs *> $attemptOut
+            & $Venv -m garmin_analytics.extract --db-path $dbPath --start-date $startDate --end-date $endDate @retentionArgs *> $attemptOut
             $extractExit = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $prevErrorAction

@@ -31,7 +31,7 @@ jobs:
       - name: Install package + dev extras
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,mcp,weather]"
+          pip install -e ".[dev,dashboard,mcp,weather]"
 
       - name: Ruff lint
         run: ruff check .
@@ -40,4 +40,4 @@ jobs:
         run: ruff format --check .
 
       - name: Pytest
-        run: pytest --maxfail=5 -q
+        run: pytest --maxfail=5 -q -m "not needs_network"

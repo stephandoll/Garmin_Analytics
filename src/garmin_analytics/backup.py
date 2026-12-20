@@ -41,11 +41,12 @@ import tempfile
 import zipfile
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import BinaryIO, Final
 
 from .config import Config
+from .timeutil import UTC
 
 __all__ = [
     "DEFAULT_KEEP_LAST",
@@ -108,6 +109,10 @@ def create_backup(
         raise ValueError("keep_last must be at least 1 when creating a backup")
     if not config.db_path.exists():
         raise FileNotFoundError(f"warehouse DB not found at {config.db_path}; run sync first")
+    if not db_only and not config.raw_files_dir.is_dir():
+        raise FileNotFoundError(
+            f"Missing raw directory {config.raw_files_dir}; restore it or explicitly use --db-only"
+        )
     check_backup_mount(dest_dir, require_mount)
     dest_dir.mkdir(parents=True, exist_ok=True)
 
@@ -121,12 +126,16 @@ def create_backup(
         _snapshot_sqlite(config.db_path, snapshot_db)
 
         raw_files: list[Path] = []
-        if not db_only and config.raw_files_dir.exists():
+        if not db_only:
             raw_files = sorted(
                 p
                 for p in config.raw_files_dir.rglob("*")
                 if p.name not in _TRANSIENT_FILES and not p.is_symlink() and p.is_file()
             )
+            if not raw_files:
+                raise OSError(
+                    "Raw directory contains no data files; use --db-only for a DB snapshot"
+                )
 
         manifest = _build_manifest(
             snapshot_db=snapshot_db,
@@ -163,7 +172,7 @@ def create_backup(
         _LOGGER.info("backup written: %s (%d bytes)", final_path, final_path.stat().st_size)
 
     check_backup_mount(dest_dir, require_mount)
-    rotated = rotate_backups(dest_dir, keep_last=keep_last)
+    rotated = rotate_backups(dest_dir, keep_last=keep_last, preserve_full=db_only)
     return BackupResult(path=final_path, manifest=manifest, rotated=rotated)
 
 
@@ -188,18 +197,35 @@ def list_backups(dest_dir: Path) -> list[Path]:
     return items
 
 
-def rotate_backups(dest_dir: Path, *, keep_last: int = DEFAULT_KEEP_LAST) -> list[Path]:
+def rotate_backups(
+    dest_dir: Path, *, keep_last: int = DEFAULT_KEEP_LAST, preserve_full: bool = False
+) -> list[Path]:
     """Delete older backups beyond ``keep_last``. Returns the deleted paths."""
     keep_last = max(0, int(keep_last))
     existing = list_backups(dest_dir)
-    to_remove = existing[keep_last:]
-    for path in to_remove:
+    protected = None
+    if preserve_full:
+        for path in existing:
+            try:
+                with zipfile.ZipFile(path) as zf:
+                    manifest = _read_manifest(zf)
+            except (OSError, zipfile.BadZipFile) as exc:
+                _LOGGER.warning("Skipping rotation: cannot confirm backup inventory: %s", exc)
+                return []
+            if not manifest.db_only and manifest.raw_file_count:
+                protected = path
+                break
+    removed = []
+    for path in existing[keep_last:]:
+        if path == protected:
+            continue
         try:
             path.unlink()
+            removed.append(path)
             _LOGGER.info("rotated old backup: %s", path)
         except OSError as exc:
             _LOGGER.warning("could not rotate %s: %s", path, exc)
-    return to_remove
+    return removed
 
 
 def restore_backup(

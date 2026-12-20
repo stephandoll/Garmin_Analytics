@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from datetime import date
+from datetime import date, datetime, timedelta
 
 import pytest
 from fastmcp import Client
 
-from garmin_analytics.config import Config, load_config
+from garmin_analytics.config import Config, McpConfig, UnitsConfig, UserConfig, load_config
 from garmin_analytics.db_compat_views import apply_compat_views
 from garmin_mcp.server import build_server
-from garmin_mcp.tools import fitness_tools, intraday_tools, recovery_tools, training_plan_tools
+from garmin_mcp.tools import (
+    activity_tools,
+    fitness_tools,
+    intraday_tools,
+    meta_tools,
+    power_tools,
+    recovery_tools,
+    training_plan_tools,
+)
 
 DAY = date(2026, 10, 30)
 
@@ -94,8 +102,10 @@ def test_native_summary_fields_and_historical_cutoff(native_conn):
 def test_wake_uses_raw_nearest_sample_in_all_summaries(native_conn):
     expected = {
         "wake_level": 88,
-        "sleep_end_ts": "2026-10-30T14:30:30+00:00",
-        "sample_ts": "2026-10-30T14:30:00+00:00",
+        "sleep_end_ts": "2026-10-30T07:30:30-07:00",
+        "sample_ts": "2026-10-30T07:30:00-07:00",
+        "sleep_end_ts_utc": "2026-10-30T14:30:30+00:00",
+        "sample_ts_utc": "2026-10-30T14:30:00+00:00",
         "status": "matched",
     }
     recovery = recovery_tools.recovery_metrics(native_conn, days=1, end_date=DAY)
@@ -292,3 +302,130 @@ def test_mcp_transport_exposes_corrected_values(native_conn):
             assert recovery.data["body_battery_wake"][0]["wake_level"] == 88
 
     asyncio.run(run())
+
+
+def test_production_movement_laps_and_last_local_readiness(native_conn):
+    native_conn.executescript("""
+    CREATE TABLE steps(user_id INTEGER,timestamp TEXT,value INTEGER);
+    INSERT INTO steps VALUES(1,'2026-10-30 07:00:00',111),(1,'2026-10-30 09:00:00',100),
+      (1,'2026-10-31 07:00:00',23),(2,'2026-10-30 10:00:00',999);
+    CREATE TABLE floors(user_id INTEGER,timestamp TEXT,ascended REAL);
+    INSERT INTO floors VALUES(1,'2026-10-31 01:30:00',7);
+    ALTER TABLE training_load ADD COLUMN moderate_minutes INTEGER;
+    ALTER TABLE training_load ADD COLUMN vigorous_minutes INTEGER;
+    UPDATE training_load SET moderate_minutes=22,vigorous_minutes=11;
+    CREATE TABLE training_readiness(user_id INTEGER,timestamp TEXT,score INTEGER);
+    INSERT INTO training_readiness VALUES(1,'2026-10-30 16:05:00',75),
+      (1,'2026-10-31 01:30:00',80),(1,'2026-10-31 07:00:00',30);
+    CREATE TABLE user_profile(user_id INTEGER,lactate_threshold_heart_rate INTEGER,latest INTEGER);
+    INSERT INTO user_profile VALUES(1,155,0),(1,166,1);
+    INSERT INTO activity VALUES(1,1,'road_biking','2026-10-31 01:30:00',90);
+    CREATE TABLE activity_lap_metric(activity_id INTEGER,lap_idx INTEGER,name TEXT,value REAL,units TEXT);
+    INSERT INTO activity_lap_metric VALUES(1,0,'distance',1000,'m'),(1,0,'total_time',300,'s');
+    """)
+    data = intraday_tools.daily_snapshot(native_conn, DAY, user_id=1)
+    assert (data["steps"], data["floors_climbed"]) == (123, 7)
+    assert (data["intensity_minutes_moderate"], data["intensity_minutes_vigorous"]) == (22, 11)
+    assert data["training_readiness"]["score"] == 80
+    assert data["last_activity"]["start_ts"] == "2026-10-30T18:30:00-07:00"
+    assert meta_tools.get_current_zones(native_conn)["lthr"] == 166
+    laps = activity_tools.get_activity(native_conn, 1)["laps"]
+    assert len(laps) == 1 and laps[0]["distance"] == 1000 and laps[0]["units"]["total_time"] == "s"
+
+
+def test_server_uses_supplied_zone_units_and_limits(native_conn):
+    native_conn.executescript("""
+    ALTER TABLE activity ADD COLUMN distance REAL;
+    ALTER TABLE activity ADD COLUMN elevation_gain REAL;
+    ALTER TABLE activity ADD COLUMN duration REAL;
+    ALTER TABLE activity ADD COLUMN timezone_offset_hours REAL;
+    INSERT INTO activity VALUES(1,1,'running','2026-10-29 15:00:00',1,1609.344,100,600,-5);
+    CREATE TABLE heart_rate(timestamp TEXT,value INTEGER);
+    CREATE TABLE activity_ts_metric(activity_id INTEGER,timestamp TEXT,name TEXT,value REAL);
+    INSERT INTO activity_ts_metric VALUES(1,'2026-10-29 15:00:00','temperature',20);
+    """)
+    start = datetime(2026, 10, 29, 15)
+    native_conn.executemany(
+        "INSERT INTO heart_rate VALUES(?,?)",
+        [(str(start + timedelta(minutes=2 * i)), 60 + i) for i in range(40)],
+    )
+    apply_compat_views(native_conn)
+    cfg = Config(
+        user=UserConfig(timezone="Asia/Tokyo"),
+        mcp=McpConfig(max_points_per_series=10, max_rows_per_query=2),
+    )
+
+    async def run():
+        async with Client(
+            build_server(config=cfg, connection_factory=lambda: native_conn)
+        ) as client:
+            data = (await client.call_tool("daily_heart_rate", {"date": str(DAY)})).data
+            assert 0 < data["points"] <= 10
+            assert all(
+                row["ts"].startswith("2026-10-30T") and row["ts"].endswith("+09:00")
+                for row in data["samples"]
+            )
+            rows = (
+                await client.call_tool("garmin_query", {"sql": "SELECT value FROM heart_rate"})
+            ).data
+            assert rows["row_count"] == 2 and rows["truncated"]
+            card = (await client.call_tool("recent_activities", {})).data["activities"][0]
+            assert card["start_ts"] == "2026-10-30T00:00:00+09:00"
+            assert card["distance_m"] == 1609.344 and card["units"]["distance"] == "m"
+            assert card["display"]["distance"] == {"value": 1.0, "unit": "mi"}
+            assert card["display"]["elevation_gain"]["value"] == 328.08
+            temp = (
+                await client.call_tool(
+                    "activity_intraday", {"activity_id": 1, "metrics": ["temperature"]}
+                )
+            ).data["series"]["temperature"]
+            assert temp["units"] == "C" and temp["display_unit"] == "F"
+            assert temp["samples"][0]["display_value"] == 68
+
+    asyncio.run(run())
+    metric = Config(
+        units=UnitsConfig(distance="km", elevation="m", temperature="C", pace="min/km", weight="kg")
+    )
+    display = activity_tools.recent_activities(native_conn, config=metric)["activities"][0][
+        "display"
+    ]
+    assert display["distance"] == {"value": 1.61, "unit": "km"}
+    assert display["elevation_gain"] == {"value": 100, "unit": "m"}
+
+
+def test_sparse_observations_do_not_fill_gaps(native_conn):
+    native_conn.executescript("""
+    CREATE TABLE stress(user_id INTEGER,timestamp TEXT,value INTEGER);
+    INSERT INTO stress VALUES(1,'2026-10-30 12:00:00',90),(1,'2026-10-30 18:00:00',10);
+    INSERT INTO activity VALUES(7,1,'road_biking','2026-10-30 12:00:00',20);
+    CREATE TABLE activity_ts_metric(activity_id INTEGER,timestamp TEXT,name TEXT,value REAL);
+    INSERT INTO activity_ts_metric VALUES(7,'2026-10-30 12:00:00','power',200),
+       (7,'2026-10-30 12:01:00','power',100);
+    """)
+    apply_compat_views(native_conn)
+    daily = intraday_tools.daily_stress(native_conn, DAY, target_points=1)
+    trend = fitness_tools.stress_trend(native_conn, end_date=DAY, days=1)["rows"][0]
+    assert daily["zones_minutes"]["high"] == trend["high_minutes"] == 3
+    assert daily["zones_minutes"]["rest"] == trend["rest_minutes"] == 3
+    ride = power_tools.cycling_power_summary(native_conn, 7, ftp_watts=250)
+    assert ride["work_kj"] is None and ride["tss"] is None
+    curve = power_tools.power_duration_curve(
+        native_conn, end_date=DAY, days=1, durations_sec=[1, 2]
+    )
+    assert curve["watts"] == [200, None]
+
+
+def test_evidence_and_weekly_totals_keep_owner_and_cutoff(native_conn):
+    native_conn.executescript("""
+    ALTER TABLE activity ADD COLUMN distance REAL;
+    INSERT INTO activity VALUES(1,1,'running','2026-10-30 18:00:00',1,1000),
+      (2,1,'running','2026-09-10 18:00:00',1,5000),(3,1,'cycling','2027-01-01 12:00:00',2,20000);
+    """)
+    apply_compat_views(native_conn)
+    plan = training_plan_tools.propose_training_plan(
+        native_conn, config=Config(), goal="endurance", weeks=2, evidence_days=60, end_date=str(DAY)
+    )
+    assert plan["evidence"]["activity_count"] == 2 and plan["evidence"]["window_days"] == 60
+    native_conn.execute("INSERT INTO activity VALUES(4,2,'running','2026-10-30 18:00:00',1,3000)")
+    amounts = fitness_tools.weekly_fitness_summary(native_conn, weeks=1, end_date=DAY, user_id=1)
+    assert amounts["weeks"][0]["total_m"] == 1000

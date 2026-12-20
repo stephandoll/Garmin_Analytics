@@ -7,7 +7,7 @@ import json
 import subprocess
 import sys
 import time
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -22,7 +22,7 @@ from .logging_setup import (
     write_last_sync_status,
 )
 from .sync_lock import sync_lock
-from .timeutil import local_today
+from .timeutil import UTC, local_today
 
 _DAY = timedelta(days=1)
 
@@ -92,7 +92,7 @@ def _extract(
         if result.returncode == 0:
             return 0
         print(f"Extraction failed (exit {result.returncode}); see {log.name}", file=sys.stderr)
-        if result.returncode == 2:
+        if result.returncode in {2, 75}:
             break
     return result.returncode
 
@@ -281,8 +281,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load_config()
         cfg.validate_extraction_paths()
-        if check_oauth_tokens().status != "ok":
-            raise ValueError("Garmin login required. Run ./scripts/bash/auth.sh in a terminal.")
+        login = check_oauth_tokens()
+        if login.status != "ok":
+            raise ValueError(login.message)
         with sync_lock(cfg.raw_files_dir / ".sync.lock") as acquired:
             if not acquired:
                 print("Another sync or backup is running; status unchanged.", file=sys.stderr)

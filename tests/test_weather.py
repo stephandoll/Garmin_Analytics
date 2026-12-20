@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import datetime
 
 import pytest
 
+from garmin_analytics.timeutil import UTC
 from garmin_analytics.weather import (
     OpenMeteoFetcher,
     WeatherReading,
@@ -156,6 +157,7 @@ class TestBackfillWeather:
         assert stats["fetched"] == 3
         assert stats["written"] == 0
         assert stats["skipped"] == 3
+        assert stats["failed"] == 3
 
 
 class TestOpenMeteoPayloadParse:
