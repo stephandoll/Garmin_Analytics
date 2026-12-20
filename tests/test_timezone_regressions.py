@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import date, datetime
+from pathlib import Path
 
 import pytest
 
@@ -111,6 +112,52 @@ def test_weekly_fitness_summary_anchors_exact_number_of_weeks(la_timezone_config
     assert result["end"] == "2024-06-05"
     assert result["covered_end"] == "2024-06-09"
     assert [week["week"] for week in result["weeks"]] == ["2024-05-27", "2024-06-03"]
+
+
+def test_weekly_insights_use_the_same_local_zone_for_data_and_html(
+    sample_db_copy, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import weekly_insights
+
+    monkeypatch.setattr(weekly_insights, "_notify", lambda *_: "skipped")
+    html = tmp_path / "insights.html"
+    html.write_text(
+        '<html><section>\n    </section>\n\n    <article class="entry"></article></html>',
+        encoding="utf-8",
+    )
+    config = tmp_path / "garmin_analytics.toml"
+    config.write_text(
+        f'[paths]\ndb_path = "{sample_db_copy.as_posix()}"\n'
+        f'insights_html = "{html.as_posix()}"\nlog_dir = "{tmp_path.as_posix()}"\n'
+        '[user]\ntimezone = "Europe/Berlin"\n[units]\ndistance = "km"\nelevation = "m"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GARMIN_ANALYTICS_CONFIG", str(config))
+
+    report = weekly_insights.pull_data(date(2024, 6, 24))
+    assert report["training_load"]["latest"]["date"] == "2024-06-23"
+    (ride,) = report["week_activities"]
+    assert ride["start_ts_local"] == "2024-06-20T11:00:00+02:00"
+    assert (ride["distance_km"], ride["elevation_gain_m"]) == (41, 520)
+
+    weekly_insights.write_entry(
+        {
+            "entry_iso_timestamp": "2024-06-24T10:00:00+02:00",
+            "entry_pill_timestamp": "June 24",
+            "eyebrow": "Weekly",
+            "headline": "Review",
+            "exec_summary": "",
+            "patterns": [],
+            "zone_rows": [],
+            "zone_total": {"dist_dur": "41 km", "tl": ride["training_load"], **ride["zones_min"]},
+            "recommendations": [],
+            "watch_for_next_week": "",
+            "notify_icon": "",
+            "notify_message": "",
+        }
+    )
+    assert "Date (Europe/Berlin)" in html.read_text(encoding="utf-8")
 
 
 def test_weather_since_uses_configured_local_day_boundary(la_timezone_config) -> None:

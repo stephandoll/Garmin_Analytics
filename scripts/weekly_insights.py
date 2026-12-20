@@ -414,7 +414,7 @@ def _render_zone_rows(rows: list[dict[str, Any]], total: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
-def _build_entry_html(p: dict[str, Any]) -> str:
+def _build_entry_html(p: dict[str, Any], *, timezone: str) -> str:
     iso = p["entry_iso_timestamp"]
     pill = p["entry_pill_timestamp"]
     eyebrow = _esc(p["eyebrow"])
@@ -451,7 +451,7 @@ def _build_entry_html(p: dict[str, Any]) -> str:
         f'        <table aria-label="Week heart-rate zone breakdown">\n'
         f"          <thead>\n"
         f"            <tr>\n"
-        f"              <th>Date (PDT)</th>\n"
+        f"              <th>Date ({_esc(timezone)})</th>\n"
         f"              <th>Sport</th>\n"
         f"              <th>Dist / Dur</th>\n"
         f"              <th>Avg HR</th>\n"
@@ -581,7 +581,7 @@ def write_entry(payload: dict[str, Any]) -> dict[str, Any]:
             "notify": "skipped (noop)",
         }
 
-    entry_html = _build_entry_html(payload)
+    entry_html = _build_entry_html(payload, timezone=cfg.user.timezone)
     new_text, n = ENTRY_INSERT_ANCHOR.subn(
         lambda m: m.group(1) + entry_html + m.group(2),
         text,
