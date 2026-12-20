@@ -17,7 +17,7 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from statistics import fmean
 from typing import Any
@@ -123,6 +123,7 @@ __all__ = [
     "local_day_to_utc_window",
     "local_today",
     "local_tz",
+    "parse_durability_days",
     "route_heatmap_cache_key",
     "selectable_sports",
     "utc_naive_to_local",
@@ -185,14 +186,14 @@ def activity_timestamp_local_date(value: Any, cfg: Config | None = None) -> date
     if ts is None:
         return None
     if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
+        ts = ts.replace(tzinfo=UTC)
     return ts.astimezone(local_tz(cfg)).date()
 
 
 def utc_naive_to_local(ts: datetime, cfg: Config | None = None) -> datetime:
     """Convert a naive UTC datetime (warehouse storage) to a naive local datetime."""
     tz = local_tz(cfg)
-    return ts.replace(tzinfo=timezone.utc).astimezone(tz).replace(tzinfo=None)
+    return ts.replace(tzinfo=UTC).astimezone(tz).replace(tzinfo=None)
 
 
 # ---------------------------------------------------------------------------
@@ -254,6 +255,28 @@ class EventReadinessThresholds:
     high_stress: float
     low_body_battery: float
 
+    @property
+    def primary_durability_window(self) -> int:
+        windows = self.durability_windows_days
+        return 180 if 180 in windows else sorted(windows)[len(windows) // 2]
+
+
+_EVENT_HISTORY_DAYS = 365 * 3
+
+
+def parse_durability_days(raw: str, label: str) -> tuple[int, ...]:
+    """Use the same valid observation horizon for configuration and report overrides."""
+    message = (
+        f"Durability {label} must be comma-separated whole days from 1 to {_EVENT_HISTORY_DAYS}."
+    )
+    try:
+        days = tuple(dict.fromkeys(int(part.strip()) for part in raw.split(",")))
+    except ValueError as exc:
+        raise ValueError(message) from exc
+    if not all(1 <= day <= _EVENT_HISTORY_DAYS for day in days):
+        raise ValueError(message)
+    return days
+
 
 def event_readiness_thresholds(cfg: Config | None = None) -> EventReadinessThresholds:
     source = (cfg or get_config()).event_readiness
@@ -265,10 +288,10 @@ def event_readiness_thresholds(cfg: Config | None = None) -> EventReadinessThres
         match_elevation_weight=max(0.0, float(source.match_elevation_weight)),
         match_days_weight=max(0.0, float(source.match_days_weight)),
         historical_match_limit=max(1, int(source.historical_match_limit)),
-        durability_windows_days=_parse_positive_ints(
-            source.durability_windows_days, (90, 180, 365)
+        durability_windows_days=parse_durability_days(
+            source.durability_windows_days, "lookback windows"
         ),
-        durability_block_days=_parse_positive_ints(source.durability_block_days, (2, 3, 4, 7)),
+        durability_block_days=parse_durability_days(source.durability_block_days, "block lengths"),
         durability_warning_pct=max(0.0, float(source.durability_warning_pct)),
         fatigue_tsb_threshold=float(source.fatigue_tsb_threshold),
         very_fresh_tsb_threshold=float(source.very_fresh_tsb_threshold),
@@ -280,21 +303,6 @@ def event_readiness_thresholds(cfg: Config | None = None) -> EventReadinessThres
         high_stress=float(source.high_stress),
         low_body_battery=float(source.low_body_battery),
     )
-
-
-def _parse_positive_ints(raw: str, fallback: tuple[int, ...]) -> tuple[int, ...]:
-    out: list[int] = []
-    for part in str(raw).split(","):
-        text = part.strip()
-        if not text:
-            continue
-        try:
-            value = int(text)
-        except ValueError:
-            continue
-        if value > 0:
-            out.append(value)
-    return tuple(dict.fromkeys(out)) or fallback
 
 
 def _activity_columns(conn: sqlite3.Connection) -> set[str]:
@@ -336,12 +344,13 @@ def _row_to_activity(row: sqlite3.Row, cols: set[str]) -> ActivityRow:
 def load_activities(
     mtime: float,
     *,
+    activity_id: int | None = None,
     sports: tuple[str, ...] | None = None,
     start: date | None = None,
     end: date | None = None,
     limit: int = 500,
 ) -> list[ActivityRow]:
-    """Return activities matching optional sport / date filters."""
+    """Return activities matching optional ID, sport and local date filters."""
     cfg = get_config()
     if not _db_path(cfg).exists():
         return []
@@ -368,6 +377,9 @@ def load_activities(
         sql = f"SELECT {', '.join(select_cols)} FROM v_activity"
         where: list[str] = []
         params: list[Any] = []
+        if activity_id is not None:
+            where.append("activity_id = ?")
+            params.append(activity_id)
         if sports:
             placeholders = ",".join("?" for _ in sports)
             where.append(f"sport IN ({placeholders})")
@@ -1345,11 +1357,15 @@ def _week_list(start_week: date, end_week: date) -> list[date]:
 
 
 @st.cache_data(show_spinner=False)
-def load_training_plan_calendar_cache(mtime: float) -> dict[str, Any]:
-    """Return the last synced Garmin Connect training-plan/calendar cache."""
-
+def load_training_plan_calendar_cache(
+    mtime: float, *, window: tuple[date, date] | None = None
+) -> dict[str, Any]:
+    """Return the legacy cache, or a warehouse-first calendar for the given date window."""
     cfg = get_config()
-    return load_cached_plan_calendar(config=cfg)
+    if window is None:
+        return load_cached_plan_calendar(config=cfg)
+    _, calendar, _ = _planned_workouts_for_window(cfg, start=window[0], end=window[1])
+    return calendar
 
 
 def _sport_matches(activity_sport: str, requested: str) -> bool:
@@ -1422,16 +1438,22 @@ def _planned_workouts_for_window(
 ) -> tuple[list[dict[str, Any]], dict[str, Any], str]:
     db_rows = load_planned_workouts_from_db(config=cfg, start_date=start, end_date=end)
     if db_rows:
-        workouts: list[dict[str, Any]] = []
-        for row in db_rows:
-            item = dict(row)
-            item["date"] = item.get("workout_date")
-            workouts.append(item)
-        return workouts, {"status": "ok", "planned_workouts": workouts}, "garmin_connect_db"
-
-    cache = load_cached_plan_calendar(config=cfg)
-    workouts = [item for item in cache.get("planned_workouts", []) if isinstance(item, dict)]
-    return workouts, cache, "garmin_connect_cache"
+        workouts = [{**row, "date": row["workout_date"]} for row in db_rows]
+        calendar: dict[str, Any] = {"status": "ok"}
+        storage = "garmin_connect_db"
+    else:
+        calendar = load_cached_plan_calendar(config=cfg)
+        storage = "garmin_connect_cache"
+        workouts = []
+        for item in calendar.get("planned_workouts") or []:
+            if not isinstance(item, dict):
+                continue
+            day = _row_date(item, "date") or _row_date(item, "workout_date")
+            if day is not None and start <= day <= end:
+                workouts.append({**item, "date": day.isoformat()})
+        workouts.sort(key=lambda row: row["date"])
+    calendar = {**calendar, "planned_workouts": workouts, "workout_count": len(workouts)}
+    return workouts, calendar, storage
 
 
 def _row_date(row: dict[str, Any], key: str) -> date | None:
@@ -2591,7 +2613,7 @@ def _readiness_flags(
         durability.columns
     ):
         matching = durability[
-            (durability["window_days"] == _primary_durability_window(thresholds))
+            (durability["window_days"] == thresholds.primary_durability_window)
             & (durability["block_days"] == max(1, target_days))
         ]
     if target_distance > 0 and not matching.empty:
@@ -2611,12 +2633,6 @@ def _readiness_flags(
         if later_max > 0 and first_load > later_max * thresholds.day1_load_spike_ratio:
             flags.append("Day 1 looks disproportionately hard; pace conservatively.")
     return flags
-
-
-def _primary_durability_window(thresholds: EventReadinessThresholds) -> int:
-    if 180 in thresholds.durability_windows_days:
-        return 180
-    return sorted(thresholds.durability_windows_days)[len(thresholds.durability_windows_days) // 2]
 
 
 def _projection_confidence(  # noqa: PLR0912, PLR0915
@@ -2770,7 +2786,7 @@ def load_event_readiness(  # noqa: PLR0912, PLR0915 -- shapes all page sections 
     }
     event_days = _attach_course_details(
         event_days,
-        load_course_details_from_db(config=cfg, course_ids=course_ids),
+        load_course_details_from_db(config=cfg, course_ids=course_ids) if course_ids else {},
     )
     event_summary = _event_summary(event_days, source=event_source)
     combined_course = build_combined_course(event_days)
@@ -2849,7 +2865,7 @@ def load_event_readiness(  # noqa: PLR0912, PLR0915 -- shapes all page sections 
             event_start=event_start,
             planned_workouts=planned_workouts,
         )
-        historical_start = today - timedelta(days=365 * 3)
+        historical_start = today - timedelta(days=_EVENT_HISTORY_DAYS)
         daily = _daily_activity_totals(
             conn, cfg, historical_start, today - timedelta(days=1), sport
         )
@@ -3115,7 +3131,7 @@ def _json_ready(value: Any) -> Any:
 
 
 def _json_default(value: Any) -> str:
-    if isinstance(value, (date, datetime)):
+    if isinstance(value, date | datetime):
         return value.isoformat()
     return str(value)
 

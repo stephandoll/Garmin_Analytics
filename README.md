@@ -33,20 +33,10 @@
   plus sleep, training load, personal records, body composition, race
   predictions, cycle tracking. See [docs/architecture.md](docs/architecture.md)
   for the full catalog.
-* **Streamlit dashboard**: Home (sync banner + 7-day cards), Daily
-  Snapshot (24h intraday), Fitness Trends (CTL/ATL/TSB), Stress &
-  Recovery, Activity Browser (with GPS route map), Route Heatmaps
-  (all-history/yearly route-density maps with disk-persistent caching),
-  Fitness Command Center, Gravel Tour Planner, Long-Term Training Planner,
-  Route Library, Compare Similar, Weekly Review, Personal Records, Training
-  Zones and Recovery, Sleep Analysis, Event Readiness, and Performance Trends.
-  Event Readiness syncs Garmin event routes, shows course maps/elevation
-  profiles, editable readiness thresholds, projection confidence, and
-  local exports. Gravel Tour Planner adds stage-level surface/elevation
-  planning and explicit forecast refresh with rounded course coordinates.
-  Performance Trends adds adjusted speed/pace, weather-aware trend overlays,
-  efficiency factor, peak curves, ramp/monotony risk, repeated route-like
-  cohorts, and year-over-year cumulative progress.
+* **Streamlit dashboard**: a status-first overview with training and recovery
+  alerts, seven-day health averages and links to the relevant reports.
+  [Seven destinations](#launch-the-dashboard) cover everything from intraday
+  readings and comparable activities to route maps and event planning.
 * **MCP server** with 30 tools that follow strict description
   discipline so LLMs pick the right tool for the question. Analytics
   tools are read-only; training-plan creation and Garmin push-back are
@@ -61,7 +51,7 @@
 
 ### Prereqs
 
-* Python 3.10+ (`python --version`)
+* Python 3.11+ (`python --version`); 3.12 recommended
 * SQLite 3.35+ (`sqlite3 --version`)
 * Git
 * A Garmin Connect account (email + password; MFA supported)
@@ -115,9 +105,24 @@ reinstalls.
 .\scripts\dashboard.ps1
 ```
 
-Opens [http://localhost:8501](http://localhost:8501). The Home page
-shows a colored sync-status banner (green / amber / red) so you always
-know how fresh the data is.
+Opens [http://localhost:8501](http://localhost:8501). On an existing install,
+update the dashboard extra with `python -m pip install -e ".[dashboard]"`
+in the project environment (Python 3.11+, Streamlit 1.68+). Home still opens
+at `/`; replace bookmarks to the old individual reports.
+
+| Destination | What to look for |
+| --- | --- |
+| Overview | Today's status and alerts, seven-day averages, latest activity, selected-week review |
+| Training | Fitness, fatigue and form (CTL/ATL/TSB), weekly distance, all-sport risk, zones and heart-rate drift |
+| Performance | Adjusted pace/speed, weather and efficiency, comparable efforts, year-over-year progress, peaks and records |
+| Recovery | Stress, resting HR, Body Battery, local-day streams and sleep analysis |
+| Activities | Browse, map and compare a selected activity |
+| Routes | Density map and ranked segments for one sport and period |
+| Planning | Season targets, event readiness, stages, elevation, GPX, report downloads and optional forecasts |
+
+Use the selector below the title to change reports. Filters belong to the
+current report. **Compare this activity** and **View stages for this event**
+carry your selection across; **Reset** returns to the destination's own controls.
 
 ### Ask Copilot a question
 

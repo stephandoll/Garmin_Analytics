@@ -21,7 +21,7 @@ pass ``week_start="sunday"`` for users who prefer it.
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Final, Literal
 from zoneinfo import ZoneInfo
 
@@ -47,7 +47,6 @@ __all__ = [
 
 WeekStart = Literal["monday", "sunday"]
 
-UTC = timezone.utc
 _UTC: Final[ZoneInfo] = ZoneInfo("UTC")
 
 

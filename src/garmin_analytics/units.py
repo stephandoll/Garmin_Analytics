@@ -34,6 +34,8 @@ __all__ = [
     "PaceUnit",
     "TemperatureUnit",
     "WeightUnit",
+    "distance_to_meters",
+    "elevation_to_meters",
     "format_distance",
     "format_elevation",
     "format_pace",
@@ -88,6 +90,16 @@ def meters_to_elev(meters: float, unit: ElevationUnit) -> float:
     if unit == "ft":
         return meters * _FEET_PER_METER
     raise ValueError(f"Unknown elevation unit: {unit!r}")
+
+
+def distance_to_meters(value: float, unit: DistanceUnit) -> float:
+    """Convert a user-entered distance to the warehouse unit."""
+    return value / meters_to(1.0, unit)
+
+
+def elevation_to_meters(value: float, unit: ElevationUnit) -> float:
+    """Convert a user-entered elevation to the warehouse unit."""
+    return value / meters_to_elev(1.0, unit)
 
 
 def celsius_to(celsius: float, unit: TemperatureUnit) -> float:

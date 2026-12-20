@@ -51,6 +51,8 @@ if [[ ! -x "$VENV_PY" ]]; then
     create_venv
     "$VENV_PY" -m pip install --upgrade pip
     "$VENV_PY" -m pip install -e '.[dashboard]'
+else
+    check_python "$VENV_PY"
 fi
 
 export PYTHONUNBUFFERED=1

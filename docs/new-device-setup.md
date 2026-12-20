@@ -17,7 +17,7 @@ After this you should be able to:
 
 | Tool | Min version | Check |
 | --- | --- | --- |
-| Python | 3.10 | `python --version` |
+| Python | 3.11 | `python --version` |
 | SQLite | 3.35 | `sqlite3 --version` |
 | Git | any recent | `git --version` |
 | Garmin Connect account | -- | Email + password; MFA OK |
@@ -32,6 +32,12 @@ use winget:
 winget install Python.Python.3.12
 winget install SQLite.SQLite
 ```
+
+For an existing checkout, the dashboard requires Streamlit 1.68 or later
+in the 1.x series. If `.venv` still runs Python 3.10, stop the dashboard
+and scheduled jobs, deactivate the environment and rename **only** `.venv`.
+Re-run bootstrap with Python 3.11+ (3.12 recommended). Keep your warehouse,
+raw files, config and credentials in place; no data migration is needed.
 
 macOS:
 
@@ -145,7 +151,7 @@ The interactive wizard:
 
 The wizard:
 
-1. Verifies Python 3.10+ and SQLite >= 3.35.
+1. Verifies Python 3.11+ and SQLite >= 3.35.
 2. Creates `.venv\` and installs the package with all extras
    (`-e .[all]`, including optional Garmin workout push support).
 3. Hands off to `python -m garmin_analytics.bootstrap` for the
@@ -241,9 +247,8 @@ backup/restore reference.
 * MCP configs in the detected clients reference paths that exist
 * `last_sync.json` is fresh
 
-Exit code is 0 only when everything passes. The dashboard's Home page
-also surfaces a colored sync-status banner that uses the same
-`last_sync.json`.
+Exit code is 0 only when everything passes. The dashboard header uses
+the same `last_sync.json` to show sync freshness on every destination.
 
 ## Try the dashboard
 

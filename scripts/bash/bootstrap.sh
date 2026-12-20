@@ -14,6 +14,8 @@ echo "Repo root: $REPO_ROOT"
 if [[ ! -x "$VENV_PY" ]]; then
     echo "Creating virtualenv at $VENV ..."
     create_venv
+else
+    check_python "$VENV_PY"
 fi
 
 echo "Upgrading pip and installing garmin-analytics[all] ..."

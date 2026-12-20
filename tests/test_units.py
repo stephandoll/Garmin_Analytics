@@ -9,6 +9,8 @@ import pytest
 from garmin_analytics import config as config_mod
 from garmin_analytics.units import (
     celsius_to,
+    distance_to_meters,
+    elevation_to_meters,
     format_distance,
     format_elevation,
     format_pace,
@@ -77,6 +79,13 @@ def test_meters_to_elev_feet():
 
 def test_meters_to_elev_passthrough():
     assert meters_to_elev(100.0, "m") == 100.0
+
+
+def test_dashboard_filter_inputs_return_to_si():
+    assert distance_to_meters(2.5, "mi") == pytest.approx(4023.36)
+    assert distance_to_meters(2.5, "km") == pytest.approx(2500)
+    assert elevation_to_meters(100, "ft") == pytest.approx(30.48)
+    assert elevation_to_meters(100, "m") == pytest.approx(100)
 
 
 def test_celsius_to_f():

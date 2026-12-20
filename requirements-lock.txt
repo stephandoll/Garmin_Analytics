@@ -29,16 +29,12 @@ beartype==0.22.9
     # via
     #   py-key-value-aio
     #   py-key-value-shared
-blinker==1.9.0
-    # via streamlit
 build==1.5.0
     # via pip-tools
 burner-redis==0.1.7
     # via pydocket
 cachetools==7.1.4
-    # via
-    #   py-key-value-aio
-    #   streamlit
+    # via py-key-value-aio
 certifi==2026.5.20
     # via
     #   curl-cffi
@@ -109,10 +105,6 @@ fitdecode==0.11.0
     # via garmin-health-data
 garmin-health-data==2.11.2
     # via garmin-analytics (pyproject.toml)
-gitdb==4.0.12
-    # via gitpython
-gitpython==3.1.50
-    # via streamlit
 greenlet==3.5.1
     # via sqlalchemy
 h11==0.16.0
@@ -121,8 +113,6 @@ h11==0.16.0
     #   uvicorn
 httpcore==1.0.9
     # via httpx
-httptools==0.8.0
-    # via streamlit
 httpx==0.28.1
     # via
     #   fastmcp
@@ -345,8 +335,6 @@ shellingham==1.5.4
     # via typer
 six==1.17.0
     # via python-dateutil
-smmap==5.0.3
-    # via gitdb
 sortedcontainers==2.4.0
     # via fakeredis
 sqlalchemy==2.0.50
@@ -358,12 +346,8 @@ starlette==1.2.1
     #   mcp
     #   sse-starlette
     #   streamlit
-streamlit==1.58.0
+streamlit==1.68.0
     # via garmin-analytics (pyproject.toml)
-tenacity==9.1.4
-    # via streamlit
-toml==0.10.2
-    # via streamlit
 typer==0.26.4
     # via pydocket
 typing-extensions==4.15.0

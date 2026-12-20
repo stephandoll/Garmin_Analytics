@@ -152,48 +152,51 @@ the dashboard or MCP packages.
 
 ## Dashboard (`src/garmin_dashboard/`)
 
-Streamlit multi-page app:
+`Home.py` runs the shared header and `st.navigation`. Only the selected
+destination and its active report execute. File-backed destinations live in
+`views/`, not Streamlit's auto-discovered `pages/` directory.
 
 ```
-Home.py                       # sync banner + 7-day cards
-pages/1_Daily_Snapshot.py     # 24h intraday overlay
-pages/2_Fitness_Trends.py     # CTL/ATL/TSB, VO2max, weekly volume
-pages/3_Stress_and_Recovery.py
-pages/4_Activity_Browser.py   # table + detail view + GPS route map
-pages/5_Compare_Similar.py
-pages/6_Weekly_Review.py
-pages/7_Personal_Records.py
-pages/8_Training_Zones_and_Recovery.py
-pages/9_Sleep_Analysis.py
-pages/10_Event_Readiness.py     # event demand, schedule, projections
-pages/11_Performance_Trends.py  # adjusted performance, peaks, risk, YoY
-pages/12_Route_Heatmaps.py      # all-history/yearly route-density maps
-pages/13_Fitness_Command_Center.py # actionable load/recovery alerts
-pages/14_Gravel_Tour_Planner.py # gravel stage planning + forecasts
-pages/15_Long_Term_Training.py  # season targets and scenarios
-pages/16_Route_Library.py       # frequent/familiar route segments
-components/{charts,filters,map_view,sync_status}.py
-_data.py                      # cached data accessors (st.cache_data)
+views/overview.py      /              status and alerts, weekly review
+views/training.py      /training      load and volume, risk, zones
+views/performance.py   /performance   trends, best efforts, all-time records
+views/recovery.py      /recovery      trends, daily snapshot, sleep
+views/activities.py    /activities    browse and compare
+views/routes.py        /routes        density map and frequent segments
+views/planning.py      /planning      season, event readiness, stages and forecast
 ```
+
+`reports/` holds individual renderers and alert rules. `components/navigation.py`
+registers the destinations and binds the report selector to a URL parameter.
+An explicit drill-down passes the selected activity, training window or event
+inputs in session state, never in a URL. Switching away or resetting clears
+the selection. The old report URLs have no aliases. `components/layout.py`
+and `components/charts.py` apply shared grid and Plotly styles; light and dark
+colors live in the project's `.streamlit/config.toml`.
 
 Every page reads through `_data.py`, which uses `@st.cache_data` with
 cache keys derived from `(db_mtime, params)`. The cache invalidates
 the instant `garmin_data.db` is updated.
 
-The Route Heatmaps page uses a disk-persistent Streamlit cache for its
-GPS route aggregation because all-history maps can require parsing many
-activity paths.
+Routes uses one disk-cached GPS aggregation for the selected sport. The
+map, counts and top segments all use the same period (all history or one year).
 
-The Gravel Tour Planner can explicitly refresh a JSON forecast cache under
-`log_dir`. Forecast requests send rounded stage/course coordinates, not full
-resolution route traces.
+Planning's **Stages & forecast** report owns demand, surface, effort, maps,
+profiles and combined GPX export. Forecast refresh is explicit, uses rounded
+stage/course coordinates rather than full traces and caches JSON under `log_dir`.
 
-The Event Readiness page reads Garmin event blocks, planned workouts,
+Season and Event readiness read workouts from the warehouse first and fall
+back to the legacy calendar cache. Both count only the workouts in their
+respective date windows. Season lists the next 20 through its 120-day horizon.
+
+**Event readiness** reads Garmin event blocks, planned workouts,
 course details, training-load projections, recovery signals, and
 historical multi-day comparators through `_data.py`. User-adjustable
-threshold defaults live in `[event_readiness]`; the page can override
-them per view, labels projection confidence with reasons, and exports
+threshold defaults live in `[event_readiness]`; this view supports overrides,
+labels projection confidence with reasons, and exports
 sanitized Markdown/JSON/CSV artifacts without raw Garmin payloads.
+Durability windows and block lengths are comma-separated whole days within
+the historical comparison window (1 to 1,095 days).
 
 ## MCP server (`src/garmin_mcp/`)
 

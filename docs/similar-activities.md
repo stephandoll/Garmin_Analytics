@@ -129,13 +129,10 @@ GPS artifact difference.
 ## Weather context (when available)
 
 Per the architecture, an `activity_weather` table is populated by
-`weather.py` for outdoor GPS activities. The comparison side
-(`compare_activities`, `Compare Similar` dashboard page) annotates each
-returned similar activity with its temperature / humidity / wind, and
-optionally shows a weather-adjusted pace column when the temperature
-delta exceeds 5 °C. The matcher itself does **not** filter on weather
--- you'll see both the hot rides and the cold ones; the comparison
-view explains why.
+`weather.py` for outdoor GPS activities. **Activities → Compare** ranks
+matches against a target chosen directly or sent from **Browse**. The
+matcher does **not** filter on weather. Use **Performance → Trends** for
+the weather-adjusted overlay when data is available.
 
 ## Behavior when no matches survive
 

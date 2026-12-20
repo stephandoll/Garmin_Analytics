@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 import streamlit as st
+from streamlit.delta_generator import DeltaGenerator
 
 from garmin_analytics.config import Config, load_config
 from garmin_analytics.diagnostics import check_oauth_tokens
@@ -188,53 +189,34 @@ def _launch_log_path() -> Path | None:
     return log_dir / f"sync_launch_{ts}.log"
 
 
-def render_sync_banner(config: Config | None = None) -> None:
-    """Render the sync-health banner. Returns nothing; writes to Streamlit."""
+def render_sync_banner(config: Config, *, controls: DeltaGenerator) -> None:
+    """Keep a healthy sync next to the title and actionable notices below it."""
     status = read_last_sync_status(config=config)
     now = datetime.now(tz=UTC)
     needs_login = platform.system() != "Windows" and check_oauth_tokens().status != "ok"
 
-    cols = st.columns([5, 1])
-
-    with cols[0]:
-        if needs_login:
-            st.warning(
-                "Showing local data. To enable sync, run `./scripts/bash/auth.sh` "
-                "in a terminal from the repository root, then refresh."
-            )
-        elif status is None:
-            st.error(
-                "No sync history yet. Click *Run sync now* or wait for the "
-                "scheduled task to populate the warehouse.",
-                icon="🚫",
-            )
+    if needs_login:
+        st.warning(
+            "Local data only. Enable sync with `./scripts/bash/auth.sh` from the repo root, then refresh."
+        )
+    elif status is None:
+        st.error("No sync history yet. Click *Run sync now* or wait for the scheduled task.")
+    else:
+        ts = _parse_ts(status)
+        age = now - ts if ts else None
+        succeeded = str(status.get("status", "unknown")).lower() == "ok"
+        if succeeded and age is not None and age <= timedelta(hours=24):
+            controls.badge(f"Synced {_humanize_delta(age)}", color="green", icon=":material/check:")
+        elif succeeded and age is not None and age <= timedelta(days=7):
+            st.warning(f"Last sync was {_humanize_delta(age)}. Run sync to refresh the data.")
+        elif status.get("err"):
+            st.error(f"Last sync failed: {status['err']}")
         else:
-            ts = _parse_ts(status)
-            age = now - ts if ts else None
-            err = status.get("err")
-            run_status = str(status.get("status", "unknown")).lower()
+            age_text = _humanize_delta(age) if age is not None else "unknown time"
+            st.error(f"Last sync was {age_text}. Data is stale; run sync to refresh.")
 
-            if run_status == "ok" and age is not None and age <= timedelta(hours=24):
-                st.success(f"Warehouse synced {_humanize_delta(age)}.", icon="✅")
-            elif run_status == "ok" and age is not None and age <= timedelta(days=7):
-                st.warning(
-                    f"Last sync was {_humanize_delta(age)} — consider clicking "
-                    "*Run sync now* to refresh.",
-                    icon="⚠️",
-                )
-            elif err:
-                st.error(f"Last sync failed: {err}", icon="❌")
-            else:
-                age_text = _humanize_delta(age) if age is not None else "unknown time"
-                st.error(
-                    f"Last sync was {age_text} — data is stale. Click *Run sync now*.",
-                    icon="❌",
-                )
-
-    with cols[1]:
-        if st.button("Run sync now", width="stretch", key="run_sync_now_btn", disabled=needs_login):
-            ok, message = trigger_sync()
-            if ok:
-                st.toast(message, icon="🔄")
-            else:
-                st.toast(message, icon="⚠️")
+    if controls.button(
+        "Run sync now", icon=":material/sync:", key="run_sync_now_btn", disabled=needs_login
+    ):
+        ok, message = trigger_sync()
+        st.toast(message, icon="🔄" if ok else "⚠️")
