@@ -6,8 +6,7 @@ embed them with ``st.plotly_chart(fig, width='stretch')``.
 Conventions:
 
 * All series with > 500 points use ``Scattergl`` (per plan.md).
-* Color palettes are picked once here so every chart in the app feels
-  consistent; pages should NOT pass ad-hoc colors.
+* Shared styling is applied by ``layout.render_chart``.
 * Charts return EMPTY figures (with an annotation) when data is missing
   so pages can render unconditionally without try/except.
 """
@@ -19,6 +18,7 @@ from datetime import date
 
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 from garmin_analytics.metrics import TrainingLoadSeries
 from garmin_analytics.units import meters_to, meters_to_elev, mps_to_speed, seconds_per_distance
@@ -41,6 +41,7 @@ __all__ = [
     "peak_power_curve_chart",
     "readiness_gap_chart",
     "readiness_stack_chart",
+    "style_chart",
     "tour_durability_chart",
     "tour_training_progress_chart",
     "training_risk_chart",
@@ -50,9 +51,9 @@ __all__ = [
 ]
 
 
-_CTL_COLOR = "#2563eb"  # blue -- fitness
-_ATL_COLOR = "#dc2626"  # red -- fatigue
-_TSB_COLOR = "#10b981"  # green -- form
+_CTL_COLOR = "#3979dc"  # blue -- fitness
+_ATL_COLOR = "#dc542d"  # red-orange -- fatigue
+_TSB_COLOR = "#159661"  # green -- form
 _ZONE_COLORS = {
     "z1": "#94a3b8",
     "z2": "#22c55e",
@@ -60,6 +61,20 @@ _ZONE_COLORS = {
     "z4": "#f97316",
     "z5": "#dc2626",
 }
+
+
+def style_chart(fig: go.Figure) -> go.Figure:
+    """Apply shared presentation without changing trace data or domain-specific axes."""
+    fig.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        margin={"l": 12, "r": 12, "t": 24, "b": 12},
+        hovermode=fig.layout.hovermode or "x unified",
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "x": 0},
+    )
+    fig.update_xaxes(automargin=True)
+    fig.update_yaxes(automargin=True)
+    return fig
 
 
 def _activity_marker_symbol(sports: str) -> str:
@@ -90,7 +105,7 @@ def empty_figure(message: str = "No data yet") -> go.Figure:
                 "xref": "paper",
                 "yref": "paper",
                 "showarrow": False,
-                "font": {"size": 16, "color": "#6b7280"},
+                "font": {"size": 15},
             }
         ],
         xaxis={"visible": False},
@@ -124,7 +139,7 @@ def ctl_atl_tsb_chart(series: TrainingLoadSeries) -> go.Figure:
             y=list(series.atl),
             mode="lines",
             name="ATL (fatigue)",
-            line={"color": _ATL_COLOR, "width": 2},
+            line={"color": _ATL_COLOR, "width": 2, "dash": "dash"},
             hovertemplate="%{x|%Y-%m-%d}<br>ATL %{y:.1f}<extra></extra>",
         )
     )
@@ -364,7 +379,7 @@ def efficiency_factor_trend_chart(performance: pd.DataFrame) -> go.Figure:
 def peak_power_curve_chart(curve: pd.DataFrame) -> go.Figure:
     """Show cycling peak power curves across comparison windows."""
 
-    if curve.empty:
+    if curve.empty or not curve["watts"].notna().any():
         return empty_figure("No power curve data in this window yet")
     fig = go.Figure()
     labels = {
@@ -376,6 +391,8 @@ def peak_power_curve_chart(curve: pd.DataFrame) -> go.Figure:
         3600: "60m",
     }
     for window, frame in curve.groupby("window_days", sort=True):
+        if not frame["watts"].notna().any():
+            continue
         frame = frame.sort_values("duration_sec")
         fig.add_trace(
             go.Scatter(
@@ -408,11 +425,13 @@ def activity_peak_curve_chart(
 ) -> go.Figure:
     """Show best activity-level speed/pace by distance threshold."""
 
-    if curve.empty:
-        return empty_figure("No activity peak curve data in this window yet")
+    if curve.empty or not curve["speed_mps"].gt(0).any():
+        return empty_figure("No activities meet the minimum distance in these windows")
     running = "run" in sport.lower()
     fig = go.Figure()
     for window, frame in curve.groupby("window_days", sort=True):
+        if not frame["speed_mps"].gt(0).any():
+            continue
         frame = frame.sort_values("distance_m").copy()
         labels = [
             f"{distance_to_user_units(float(d)):.0f} {distance_unit}" for d in frame["distance_m"]
@@ -454,59 +473,69 @@ def activity_peak_curve_chart(
 
 
 def training_risk_chart(risk: pd.DataFrame) -> go.Figure:
-    """Show weekly load with ramp-rate, monotony, and strain overlays."""
+    """Align the weekly risk signals without stacking two scales on the same edge."""
 
     if risk.empty:
         return empty_figure("No training-risk data in this window yet")
-    fig = go.Figure()
-    fig.add_trace(
-        go.Bar(
-            x=risk["week"],
-            y=risk["weekly_load"],
-            name="Weekly load",
-            marker={"color": "#93c5fd"},
-            yaxis="y1",
-        )
+    has_variation = risk["monotony"].notna().any()
+    rows = 2 if has_variation else 1
+    fig = make_subplots(
+        rows=rows,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.12,
+        specs=[[{"secondary_y": True}] for _ in range(rows)],
     )
+    fig.add_bar(
+        x=risk["week"],
+        y=risk["weekly_load"],
+        name="Weekly load",
+        marker_color="#729fe8",
+        hovertemplate="Load %{y:.0f}<extra></extra>",
+        row=1,
+        col=1,
+    )
+    fig.update_yaxes(title_text="Weekly load", row=1, col=1, secondary_y=False)
     if risk["ramp_pct"].notna().any():
-        fig.add_trace(
-            go.Scatter(
-                x=risk["week"],
-                y=risk["ramp_pct"],
-                name="Ramp %",
-                mode="lines+markers",
-                yaxis="y2",
-                line={"color": "#f97316", "width": 2},
-            )
+        fig.add_scatter(
+            x=risk["week"],
+            y=risk["ramp_pct"],
+            name="Ramp",
+            mode="lines+markers",
+            line={"color": _ATL_COLOR, "width": 2},
+            hovertemplate="Ramp %{y:+.1f}%<extra></extra>",
+            row=1,
+            col=1,
+            secondary_y=True,
         )
-    if risk["monotony"].notna().any():
-        fig.add_trace(
-            go.Scatter(
-                x=risk["week"],
-                y=risk["monotony"],
-                name="Monotony",
-                mode="lines+markers",
-                yaxis="y3",
-                line={"color": "#dc2626", "width": 2, "dash": "dot"},
-            )
+        fig.update_yaxes(title_text="Ramp (%)", showgrid=False, row=1, col=1, secondary_y=True)
+    if has_variation:
+        fig.add_scatter(
+            x=risk["week"],
+            y=risk["monotony"],
+            name="Monotony",
+            mode="lines+markers",
+            line={"color": _CTL_COLOR, "width": 2},
+            hovertemplate="Monotony %{y:.2f}<extra></extra>",
+            row=2,
+            col=1,
+            secondary_y=False,
         )
-    fig.update_layout(
-        height=380,
-        margin={"l": 16, "r": 56, "t": 24, "b": 16},
-        legend={"orientation": "h", "y": 1.08},
-        xaxis={"title": "Week starting (Mon)"},
-        yaxis={"title": "Weekly load"},
-        yaxis2={"title": "Ramp %", "overlaying": "y", "side": "right", "showgrid": False},
-        yaxis3={
-            "title": "Monotony",
-            "overlaying": "y",
-            "side": "right",
-            "anchor": "free",
-            "position": 0.98,
-            "showgrid": False,
-        },
-        hovermode="x unified",
-    )
+        fig.add_scatter(
+            x=risk["week"],
+            y=risk["strain"],
+            name="Strain",
+            mode="lines+markers",
+            line={"color": "#a06ade", "width": 2, "dash": "dot"},
+            hovertemplate="Strain %{y:.1f}<extra></extra>",
+            row=2,
+            col=1,
+            secondary_y=True,
+        )
+        fig.update_yaxes(title_text="Monotony", row=2, col=1, secondary_y=False)
+        fig.update_yaxes(title_text="Strain", showgrid=False, row=2, col=1, secondary_y=True)
+    fig.update_xaxes(title_text="Week starting (Mon)", row=rows, col=1)
+    fig.update_layout(height=470 if has_variation else 320, hovermode="x unified")
     return fig
 
 

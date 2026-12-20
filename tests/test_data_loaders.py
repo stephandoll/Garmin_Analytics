@@ -169,6 +169,31 @@ def test_load_tour_training_progress_uses_manual_targets(warehouse_env: Path):
     assert {"planned_hours", "actual_hours", "long_ride_hours"}.issubset(weekly.columns)
 
 
+def test_calendar_fallback_sorts_and_counts_only_workouts_in_window(warehouse_env: Path):
+    cache = _data.get_config().training_plan_calendar_cache_path
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(
+        json.dumps(
+            {
+                "status": "ok",
+                "workout_count": 4,
+                "planned_workouts": [
+                    {"date": "2025-01-31"},
+                    {"date": "2024-12-31"},
+                    {"date": "2025-02-01"},
+                    {"date": "2025-01-01"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    calendar = _data.load_training_plan_calendar_cache(
+        _data.cache_mtime(), window=(date(2025, 1, 1), date(2025, 1, 31))
+    )
+    assert calendar["workout_count"] == 2
+    assert [w["date"] for w in calendar["planned_workouts"]] == ["2025-01-01", "2025-01-31"]
+
+
 def test_load_event_readiness_uses_synced_event_tables(warehouse_env: Path):
     db = warehouse_env / "garmin_data.db"
     today = _data.local_today(_data.get_config())
@@ -705,7 +730,7 @@ def test_load_daily_intraday_returns_series_for_fixture_day(warehouse_env: Path)
     # Each row is (ts, value) -- timestamps for 2024-06-01.
     ts, val, *_ = result.rows[0]
     assert ts.startswith("2024-06-01")
-    assert isinstance(val, (int, float))
+    assert isinstance(val, int | float)
 
 
 def test_load_daily_intraday_returns_none_for_unknown_metric(warehouse_env: Path):

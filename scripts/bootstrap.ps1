@@ -5,7 +5,7 @@
 .DESCRIPTION
   Bootstraps a new install on Windows from a fresh ``git clone``:
 
-  1. Verifies Python 3.10+ and SQLite >= 3.35.
+  1. Verifies Python 3.11+ and SQLite >= 3.35.
   2. Creates ``.venv\`` if missing and installs ``garmin-analytics[all]``
      in editable mode.
   3. Hands off to ``python -m garmin_analytics.bootstrap`` (the
@@ -75,14 +75,18 @@ Write-Host "Repo root: $RepoRoot"
 # ---------------------------------------------------------------------------
 # Step 1: ensure a system Python is available.
 # ---------------------------------------------------------------------------
-$pyCmd = Get-Command python -ErrorAction SilentlyContinue
-$pyExe = if ($pyCmd) { $pyCmd.Source } else { $null }
-if (-not $pyExe) {
-    $pyCmd = Get-Command py -ErrorAction SilentlyContinue
-    $pyExe = if ($pyCmd) { $pyCmd.Source } else { $null }
+$pyExe = $VenvPython
+if (-not (Test-Path $VenvPython)) {
+    $pyCmd = Get-Command python, py -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $pyCmd) {
+        Write-Error "Python 3.11+ not found on PATH. Install from https://python.org/downloads/ and rerun."
+        exit 2
+    }
+    $pyExe = $pyCmd.Source
 }
-if (-not $pyExe) {
-    Write-Error "Python 3.10+ not found on PATH. Install from https://python.org/downloads/ and rerun."
+& $pyExe -c "import sys; sys.exit(sys.version_info < (3, 11))"
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Python 3.11+ required. Install Python 3.12, move any outdated .venv aside and rerun bootstrap.ps1."
     exit 2
 }
 

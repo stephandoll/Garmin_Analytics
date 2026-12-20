@@ -50,11 +50,26 @@ if (-not (Test-Path $HomePy)) {
     exit 1
 }
 
-if (-not (Test-Path $VenvPython)) {
+$createVenv = -not (Test-Path $VenvPython)
+$python = if ($createVenv) { "python" } else { $VenvPython }
+& $python -c "import sys; sys.exit(sys.version_info < (3, 11))"
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Python 3.11+ required. Move any outdated .venv aside and run scripts\bootstrap.ps1."
+    exit 2
+}
+if ($createVenv) {
     Write-Host "[dashboard] No virtualenv found at $Venv -- creating one now..." -ForegroundColor Yellow
-    python -m venv $Venv
+    & $python -m venv $Venv
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Could not create .venv. Run scripts\bootstrap.ps1."
+        exit 2
+    }
     & $VenvPython -m pip install --upgrade pip
     & $VenvPython -m pip install -e "$RepoRoot[dashboard]"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Dashboard installation failed. Run scripts\bootstrap.ps1."
+        exit 2
+    }
 }
 
 if (Test-Path $VenvActivate) {
@@ -90,5 +105,10 @@ if ($openInBrowser) {
 Write-Host "[dashboard] Launching Streamlit on http://127.0.0.1:$Port" -ForegroundColor Green
 Write-Host "[dashboard] Press Ctrl+C to stop." -ForegroundColor Green
 
-& $VenvPython @streamlitArgs
-exit $LASTEXITCODE
+Push-Location $RepoRoot
+try {
+    & $VenvPython @streamlitArgs
+    exit $LASTEXITCODE
+} finally {
+    Pop-Location
+}

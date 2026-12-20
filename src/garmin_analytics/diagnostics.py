@@ -62,7 +62,7 @@ __all__ = [
 
 CheckStatus = Literal["ok", "warn", "fail"]
 
-REQUIRED_PYTHON: tuple[int, int] = (3, 10)
+REQUIRED_PYTHON: tuple[int, int] = (3, 11)
 REQUIRED_SQLITE: tuple[int, int, int] = (3, 35, 0)
 STALE_SYNC_DAYS: int = 7
 
@@ -87,7 +87,7 @@ class Check:
         status: ``"ok"`` (everything fine), ``"warn"`` (non-fatal),
             or ``"fail"`` (something the user must address).
         message: One-line human-readable explanation. Include the
-            observed value when relevant ("found Python 3.10.12").
+            observed value when relevant ("found Python 3.12.1").
     """
 
     name: str

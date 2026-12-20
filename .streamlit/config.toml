@@ -1,0 +1,29 @@
+[client]
+toolbarMode = "viewer"
+
+[theme]
+baseRadius = "0.75rem"
+buttonRadius = "0.5rem"
+paddingTop = "1rem"
+headingFontSizes = ["2rem", "1.5rem", "1.25rem", "1.125rem", "1rem", "1rem"]
+metricValueFontSize = "1.65rem"
+metricValueFontWeight = 600
+showSidebarBorder = true
+
+[theme.light]
+primaryColor = "#007568"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f1f6f6"
+textColor = "#172f39"
+borderColor = "#d4e1e3"
+dataframeHeaderBackgroundColor = "#e8f2f1"
+chartCategoricalColors = ["#007568", "#2563eb", "#c2410c", "#7c3aed", "#b45309", "#be185d"]
+
+[theme.dark]
+primaryColor = "#47d9c0"
+backgroundColor = "#101b23"
+secondaryBackgroundColor = "#192a34"
+textColor = "#edf5f6"
+borderColor = "#354c57"
+dataframeHeaderBackgroundColor = "#203641"
+chartCategoricalColors = ["#47d9c0", "#7db5ff", "#ff946c", "#c4a1ff", "#fcd361", "#f59bc5"]

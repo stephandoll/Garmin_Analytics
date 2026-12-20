@@ -7,7 +7,7 @@ name = "garmin-analytics"
 version = "0.1.0"
 description = "Local Garmin Connect warehouse, Streamlit dashboard, and read-only MCP server for fitness analytics with GitHub Copilot."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [{ name = "sdoll" }]
 keywords = ["garmin", "fitness", "analytics", "mcp", "copilot", "streamlit"]
@@ -16,7 +16,6 @@ classifiers = [
     "Intended Audience :: End Users/Desktop",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Database",
@@ -29,7 +28,6 @@ dependencies = [
     "garmin-health-data>=2.11,<3.0",
     "pandas>=2.1,<3.0",
     "numpy>=1.26,<3.0",
-    "tomli>=2.0;python_version<'3.11'",
     "tzdata>=2024.1",
     "tzlocal>=5.2,<6.0",
     "python-dateutil>=2.8",
@@ -37,7 +35,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dashboard = [
-    "streamlit>=1.32,<2.0",
+    "streamlit>=1.68,<2.0",
     "plotly>=5.20,<7.0",
     "pydeck>=0.9,<1.0",
 ]
@@ -87,7 +85,7 @@ garmin_analytics = ["*.sql"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 src = ["src", "tests"]
 extend-exclude = [".venv", "garmin_files", "logs"]
 

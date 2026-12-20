@@ -29,7 +29,8 @@ every other check.
 
 The checks, in order:
 
-1. **Python 3.10+ available** (`python --version`).
+1. **Python 3.11+ available** (`python --version`). For an older virtual
+   environment, follow the [upgrade instructions](new-device-setup.md#prerequisites).
 2. **SQLite >= 3.35** (`sqlite3 --version`).
 3. **`.venv\` exists** and `python -c "import garmin_analytics"` works.
 4. **Required packages import**: `streamlit`, `fastmcp`, `pandas`,
@@ -222,22 +223,30 @@ to a `.ps1` file.
 
 ### Dashboard: `streamlit: command not found` or import errors
 
-**Cause:** `.venv` not activated, or extras weren't installed.
+After updating the checkout, stop and restart the dashboard process. A
+browser refresh alone can leave an older Python module loaded. If you run
+the dashboard as a systemd user service, restart that service instead of
+starting a second server.
+
+If imports still fail, check that the project environment uses Python 3.11+
+and update its dashboard dependencies (Streamlit 1.68+).
 
 **Fix:**
 
 ```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[dashboard]"
 .\scripts\dashboard.ps1
 ```
 
-`dashboard.ps1` activates the venv automatically. If it still fails,
-re-bootstrap to pick up missing extras:
+On Linux or macOS:
 
-```powershell
-.\scripts\bootstrap.ps1
+```bash
+.venv/bin/python -m pip install -e '.[dashboard]'
+./scripts/bash/dashboard.sh
 ```
 
-This is idempotent and only installs what's missing.
+If `.venv` is missing or uses an older Python, follow the
+[setup instructions](new-device-setup.md#prerequisites).
 
 ### Dashboard: pages crash with "no such table: <name>"
 
