@@ -11,7 +11,7 @@
 ```
             Garmin Connect (cloud)
                     |
-                    | scripts/sync.ps1 (Task Scheduler / cron)
+                    | scripts/bash/sync.sh or scripts/sync.ps1
                     v
    +---------------------------------------+
    |   Local warehouse (git-ignored)       |
@@ -66,7 +66,24 @@
 * Git
 * A Garmin Connect account (email + password; MFA supported)
 
-### Setup
+### Linux setup
+
+Use Python 3.12 or `uv` and Bash. The launchers use the checkout's
+`.venv/bin` directly; no PowerShell, Windows executable or activation is
+needed. For a **fresh** install:
+
+```bash
+./scripts/bash/bootstrap.sh --clients copilot
+./scripts/bash/dashboard.sh
+```
+
+**Moving an existing warehouse?** Copy your TOML separately and use
+`--restore-from` before the first sync. See the
+[Linux migration and systemd instructions](docs/new-device-setup.md#linux).
+Garmin login and MFA run in your terminal via `./scripts/bash/auth.sh`.
+The dashboard and MCP server can use restored data without a login.
+
+### Windows setup
 
 ```powershell
 git clone <your-fork> Garmin_Analytics
@@ -74,15 +91,13 @@ cd Garmin_Analytics
 .\scripts\bootstrap.ps1
 ```
 
-`bootstrap.ps1` is the one and only command you need. It walks you
-through:
+The bootstrap wizard handles:
 
 1. Creating `.venv` and installing the package with all extras
    (`dashboard`, `mcp`, `weather`, and Garmin workout push support).
-2. Picking the database / raw-file locations (defaults to repo-relative).
-3. Authenticating with Garmin (`garmin auth`).
-4. (Optional) Restoring from a `*.zip` backup if you're migrating
-   machines -- skip the next step.
+2. Creating `garmin_analytics.toml` if missing (repo-relative data by default).
+3. Restoring from a `*.zip` backup if supplied.
+4. Garmin sign-in when needed for extraction (`garmin auth`).
 5. Initial data load: full multi-year backfill, last-30-days quick
    start, or skip.
 6. Registering the MCP server in the clients you have installed
@@ -93,8 +108,6 @@ through:
 
 Add `-NonInteractive` to accept every default; useful for headless
 reinstalls.
-
-Linux / macOS: `./scripts/bash/bootstrap.sh` -- same flow, same flags.
 
 ### Launch the dashboard
 
@@ -160,7 +173,12 @@ Connect writes.
 | Re-register MCP clients | `scripts\install-mcp-configs.ps1` |
 | Bootstrap on a new device | `scripts\bootstrap.ps1` |
 
-POSIX equivalents under `scripts/bash/`.
+On Linux use `./scripts/bash/<name>.sh` with `--help` for the Bash
+options, e.g. `./scripts/bash/sync.sh --days 7`,
+`./scripts/bash/backfill.sh --start-year 2018`,
+`./scripts/bash/backup.sh`, `./scripts/bash/restore.sh --zip /path/to/backup.zip`
+and `./scripts/bash/doctor.sh`. To register only Copilot CLI, use
+`./scripts/bash/install-mcp-configs.sh --client copilot --write`.
 
 The sync and backfill scripts use `python -m garmin_analytics.extract`,
 a compatibility entrypoint around `garmin-health-data`. It accepts the

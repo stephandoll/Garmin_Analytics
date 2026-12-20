@@ -25,7 +25,7 @@ analysis = load_sleep_analysis(mtime, days=history_days)
 nights = analysis["nights"]
 
 if nights.empty:
-    st.info("No sleep data in this window. Run `.\\scripts\\sync.ps1`, then refresh.")
+    st.info("No sleep data in this window. Click *Run sync now*, then refresh.")
     st.stop()
 
 sleep_need = analysis["sleep_need"]

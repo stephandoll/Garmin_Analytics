@@ -16,7 +16,7 @@ The wrapper scripts are thin: they ensure a venv exists, install
 from __future__ import annotations
 
 import argparse
-import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -49,6 +49,21 @@ def _powershell_exe() -> str:
     repo's .ps1 files are kept ASCII-only so this fallback is safe.
     """
     return shutil.which("pwsh") or "powershell"
+
+
+def _script(ctx: BootstrapContext, name: str, *args: str) -> list[str]:
+    scripts = ctx.repo_root / "scripts"
+    if platform.system() == "Windows":
+        return [
+            _powershell_exe(),
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(scripts / f"{name}.ps1"),
+            *args,
+        ]
+    return ["bash", str(scripts / "bash" / f"{name}.sh"), *args]
 
 
 # ---------------------------------------------------------------------------
@@ -164,16 +179,17 @@ def step_check_imports(ctx: BootstrapContext) -> StepResult:
     missing = [c for c in fails if c.message.startswith("ModuleNotFoundError")]
     broken = [c for c in fails if c not in missing]
 
+    pip = r".venv\Scripts\pip" if platform.system() == "Windows" else ".venv/bin/pip"
     lines: list[str] = []
     if missing:
         names = ", ".join(c.name.removeprefix("import:") for c in missing)
-        lines.append(f"Missing packages: {names}. Run `.venv\\Scripts\\pip install -e .[all]`.")
+        lines.append(f"Missing packages: {names}. Run `{pip} install -e .[all]`.")
     for c in broken:
         mod = c.name.removeprefix("import:")
         lines.append(
             f"{mod}: {c.message} "
-            f"-> try `.venv\\Scripts\\pip uninstall -y {mod} && "
-            f".venv\\Scripts\\pip install --force-reinstall --no-cache-dir {mod}`."
+            f"-> try `{pip} uninstall -y {mod} && "
+            f"{pip} install --force-reinstall --no-cache-dir {mod}`."
         )
     return StepResult(name="imports", status="fail", message=" | ".join(lines))
 
@@ -192,12 +208,15 @@ def ensure_config_file(repo_root: Path, *, force: bool = False) -> Path:
 
 def step_config_file(ctx: BootstrapContext) -> StepResult:
     target = ctx.repo_root / "garmin_analytics.toml"
-    if target.exists():
-        return StepResult("config", "skip", f"{target.name} already exists; left untouched.")
+    existed = target.exists()
     try:
         created = ensure_config_file(ctx.repo_root)
-    except FileNotFoundError as exc:
+        config_mod.load_config.cache_clear()
+        config_mod.load_config()
+    except (OSError, config_mod.ConfigError) as exc:
         return StepResult("config", "fail", str(exc))
+    if existed:
+        return StepResult("config", "skip", f"{target.name} already exists; left untouched.")
     return StepResult(
         "config",
         "ok",
@@ -207,42 +226,46 @@ def step_config_file(ctx: BootstrapContext) -> StepResult:
 
 def step_restore_backup(ctx: BootstrapContext) -> StepResult:
     if ctx.restore_from is None:
-        return StepResult(
-            "restore", "skip", "No --restore-from given; starting with an empty warehouse."
-        )
-    restore_script = ctx.repo_root / "scripts" / "restore.ps1"
-    if not restore_script.exists():
-        return StepResult(
-            "restore",
-            "fail",
-            f"restore script missing at {restore_script}",
-        )
+        return StepResult("restore", "skip", "No --restore-from given.")
     cfg = config_mod.load_config()
-    dest = cfg.data_dir
-    dest.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        _powershell_exe(),
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        str(restore_script),
-        "-ZipPath",
-        str(ctx.restore_from),
-        "-Destination",
-        str(dest),
-    ]
+    archive = str(ctx.restore_from.expanduser())
+    if platform.system() == "Windows":
+        cmd = _script(ctx, "restore", "-ZipPath", archive, "-Destination", str(cfg.data_dir))
+    else:
+        cmd = _script(ctx, "restore", "--zip", archive)
     rc = ctx.runner(cmd)
     if rc != 0:
-        return StepResult(
-            "restore",
-            "fail",
-            f"restore.ps1 exited with code {rc}; warehouse may be incomplete.",
-        )
-    return StepResult("restore", "ok", f"Restored backup {ctx.restore_from} to {dest}.")
+        return StepResult("restore", "fail", f"Restore exited with code {rc}.")
+    return StepResult("restore", "ok", f"Restored backup {archive} to {cfg.data_dir}.")
 
 
-def step_initial_sync(ctx: BootstrapContext) -> StepResult:  # noqa: PLR0911 -- each branch produces a distinct StepResult and inlining hurts clarity
+def step_auth(ctx: BootstrapContext) -> StepResult:
+    if platform.system() == "Windows":
+        return StepResult("auth", "skip", "Use garmin auth in the activated venv to sign in.")
+    if diagnostics.check_oauth_tokens().status == "ok":
+        return StepResult("auth", "skip", "Garmin credentials already configured.")
+    if not ctx.non_interactive and ctx.confirm("Sign in to Garmin Connect in this terminal?", True):
+        rc = ctx.runner(_script(ctx, "auth"))
+        if rc != 0:
+            return StepResult(
+                "auth", "fail", f"Login exited with code {rc}. See docs/auth.md before retrying."
+            )
+        return StepResult("auth", "ok", "Garmin login complete.")
+    needs_login = ctx.register_scheduled_sync or (
+        ctx.non_interactive
+        and not ctx.restore_from
+        and not ctx.skip_initial_sync
+        and ctx.initial_mode != "skip"
+    )
+    ctx.skip_initial_sync = True
+    return StepResult(
+        "auth",
+        "fail" if needs_login else "warn",
+        "Run ./scripts/bash/auth.sh in a terminal before syncing. Use --initial-mode skip for offline setup.",
+    )
+
+
+def step_initial_sync(ctx: BootstrapContext) -> StepResult:
     if ctx.skip_initial_sync or ctx.initial_mode == "skip":
         return StepResult("initial_sync", "skip", "Skipped initial sync (per flags).")
     if ctx.restore_from is not None:
@@ -252,36 +275,12 @@ def step_initial_sync(ctx: BootstrapContext) -> StepResult:  # noqa: PLR0911 -- 
             "Skipped initial sync because a backup was restored.",
         )
 
-    sync_script = ctx.repo_root / "scripts" / "sync.ps1"
-    backfill_script = ctx.repo_root / "scripts" / "backfill.ps1"
-
+    windows = platform.system() == "Windows"
     if ctx.initial_mode == "full":
-        if not backfill_script.exists():
-            return StepResult("initial_sync", "fail", f"missing {backfill_script}")
-        cmd = [
-            _powershell_exe(),
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(backfill_script),
-            "-StartYear",
-            "2018",
-        ]
-        message = "Launched multi-year backfill (this can take ~30 minutes)."
+        cmd = _script(ctx, "backfill", "-StartYear" if windows else "--start-year", "2018")
+        message = "Completed multi-year backfill."
     else:  # quick30
-        if not sync_script.exists():
-            return StepResult("initial_sync", "fail", f"missing {sync_script}")
-        cmd = [
-            _powershell_exe(),
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(sync_script),
-            "-Days",
-            "30",
-        ]
+        cmd = _script(ctx, "sync", "-Days" if windows else "--days", "30")
         message = "Synced the last 30 days into the warehouse."
 
     rc = ctx.runner(cmd)
@@ -292,7 +291,12 @@ def step_initial_sync(ctx: BootstrapContext) -> StepResult:  # noqa: PLR0911 -- 
     # continues to MCP / scheduled-task setup, and point the user at the
     # sidecar log + -RetryFailed mode for filling the gaps later.
     if rc == 3 and ctx.initial_mode == "full":
-        log_dir = ctx.repo_root / "logs"
+        log_dir = ctx.repo_root / "logs" if windows else config_mod.load_config().log_dir
+        retry = (
+            r".\scripts\backfill.ps1 -RetryFailed"
+            if windows
+            else "./scripts/bash/backfill.sh --retry-failed"
+        )
         latest = ""
         if log_dir.is_dir():
             sidecars = sorted(log_dir.glob("backfill-failures-*.json"))
@@ -304,7 +308,7 @@ def step_initial_sync(ctx: BootstrapContext) -> StepResult:  # noqa: PLR0911 -- 
             (
                 "Partial backfill: at least one chunk failed but the warehouse "
                 "is populated and usable. Re-run "
-                "`.\\scripts\\backfill.ps1 -RetryFailed <sidecar>` to fill the "
+                f"`{retry} <sidecar>` to fill the "
                 f"gaps when you're back online.{latest}"
             ),
         )
@@ -348,51 +352,32 @@ def step_mcp_clients(ctx: BootstrapContext) -> StepResult:
 def step_scheduled_tasks(ctx: BootstrapContext) -> StepResult:
     if not ctx.register_scheduled_sync and not ctx.register_backup_task:
         return StepResult("scheduled", "skip", "No scheduled tasks requested.")
-    if os.name != "nt":
+    system = platform.system()
+    if system not in {"Windows", "Linux"}:
         return StepResult(
             "scheduled",
             "skip",
-            "Scheduled tasks are Windows-only; use cron/launchd on this OS.",
+            "No scheduler installer for this OS; use cron/launchd.",
         )
-    registered: list[str] = []
+    jobs: dict[str, list[str]] = {}
     failures: list[str] = []
     if ctx.register_scheduled_sync:
-        script = ctx.repo_root / "scripts" / "install-scheduled-task.ps1"
-        rc = ctx.runner(
-            [
-                _powershell_exe(),
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(script),
-            ]
-        )
-        if rc == 0:
-            registered.append("daily sync")
-        else:
-            failures.append(f"daily sync (rc={rc})")
+        jobs["daily sync"] = _script(ctx, "install-scheduled-task")
     if ctx.register_backup_task:
-        if ctx.backup_dest is None:
+        if system == "Windows" and ctx.backup_dest is None:
             failures.append("backup task (no -BackupDest)")
         else:
-            script = ctx.repo_root / "scripts" / "install-backup-task.ps1"
-            rc = ctx.runner(
-                [
-                    _powershell_exe(),
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(script),
-                    "-Dest",
-                    str(ctx.backup_dest),
-                ]
-            )
-            if rc == 0:
-                registered.append("weekly backup")
-            else:
-                failures.append(f"weekly backup (rc={rc})")
+            args = []
+            if ctx.backup_dest is not None:
+                args = ["-Dest" if system == "Windows" else "--dest", str(ctx.backup_dest)]
+            jobs["backup"] = _script(ctx, "install-backup-task", *args)
+    registered: list[str] = []
+    for label, cmd in jobs.items():
+        rc = ctx.runner(cmd)
+        if rc == 0:
+            registered.append(label)
+        else:
+            failures.append(f"{label} (rc={rc})")
     if registered and not failures:
         return StepResult("scheduled", "ok", f"Registered: {', '.join(registered)}")
     if registered:
@@ -407,16 +392,25 @@ def step_scheduled_tasks(ctx: BootstrapContext) -> StepResult:
 def step_verify(ctx: BootstrapContext) -> StepResult:
     """Run the doctor and surface fail/warn counts as the final check."""
     try:
-        report = diagnostics.run_all_checks(repo_root=ctx.repo_root)
+        cfg = config_mod.load_config()
+        report = diagnostics.run_all_checks(
+            repo_root=ctx.repo_root,
+            db_path=cfg.db_path,
+            data_dir=cfg.data_dir,
+            garmin_push_enabled=cfg.training_plans.garmin_push_enabled,
+        )
     except Exception as exc:
         return StepResult("verify", "fail", f"doctor crashed: {exc}")
     fails = sum(1 for c in report if c.status == "fail")
     warns = sum(1 for c in report if c.status == "warn")
     if fails:
+        doctor = (
+            "scripts/doctor.ps1" if platform.system() == "Windows" else "./scripts/bash/doctor.sh"
+        )
         return StepResult(
             "verify",
             "fail",
-            f"{fails} doctor check(s) failed (warn: {warns}). Run scripts/doctor.ps1 for the full report.",
+            f"{fails} doctor check(s) failed (warn: {warns}). Run {doctor} for the full report.",
         )
     return StepResult(
         "verify",
@@ -432,6 +426,7 @@ def build_steps() -> tuple[tuple[str, Callable[[BootstrapContext], StepResult]],
         ("imports", step_check_imports),
         ("config", step_config_file),
         ("restore", step_restore_backup),
+        ("auth", step_auth),
         ("initial_sync", step_initial_sync),
         ("mcp_clients", step_mcp_clients),
         ("scheduled", step_scheduled_tasks),
@@ -466,18 +461,20 @@ def _interactive_fill(ctx: BootstrapContext) -> BootstrapContext:
             new_clients.append("claude")
         ctx.install_clients = tuple(new_clients)
 
+    system = platform.system()
+    if system not in {"Windows", "Linux"}:
+        return ctx
+    scheduler = "a Windows scheduled task" if system == "Windows" else "a systemd user timer"
     if not ctx.register_scheduled_sync:
         ctx.log("\n--- Scheduled tasks ---")
         ctx.register_scheduled_sync = ctx.confirm(
-            "Register a daily sync as a Windows scheduled task?", True
+            f"Register a daily sync as {scheduler}?", system == "Windows"
         )
 
-    if not ctx.register_backup_task and ctx.confirm(
-        "Register a weekly backup as a Windows scheduled task?", False
-    ):
+    if not ctx.register_backup_task and ctx.confirm(f"Register backups as {scheduler}?", False):
         ctx.register_backup_task = True
         if ctx.backup_dest is None:
-            answer = ctx.prompt("Backup destination folder: ", "")
+            answer = ctx.prompt("Backup destination folder (Linux: blank uses TOML): ", "")
             if answer.strip():
                 ctx.backup_dest = Path(answer).expanduser().resolve()
 
@@ -533,18 +530,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--clients",
-        default="copilot,vscode",
+        default="copilot,vscode" if platform.system() == "Windows" else "",
         help="Comma list of MCP clients to register (copilot,vscode,claude).",
     )
     parser.add_argument(
         "--register-sync",
         action="store_true",
-        help="Register the daily sync as a Windows scheduled task.",
+        help="Register daily sync with Task Scheduler or systemd --user.",
     )
     parser.add_argument(
         "--register-backup",
         action="store_true",
-        help="Register the weekly backup as a Windows scheduled task. Requires --backup-dest.",
+        help="Register backups with Task Scheduler (requires --backup-dest) or systemd --user.",
     )
     parser.add_argument(
         "--backup-dest",

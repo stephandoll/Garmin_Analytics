@@ -8,7 +8,7 @@ Run with::
 
     streamlit run src/garmin_dashboard/Home.py
 
-or via ``scripts/dashboard.ps1``.
+or via ``scripts/bash/dashboard.sh`` or ``scripts/dashboard.ps1``.
 """
 
 from __future__ import annotations
@@ -124,5 +124,5 @@ if any(r.sleep_score or r.avg_stress or r.body_battery_wake for r in rollups):
 else:
     st.info(
         f"No intraday health data yet for {local_today(cfg).isoformat()} - 7d. "
-        "Run `scripts/sync.ps1` after wearing your watch."
+        "Click *Run sync now* after wearing your watch."
     )

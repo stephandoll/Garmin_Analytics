@@ -11,6 +11,7 @@ training_plans/
 garmin_backup_*.zip
 garmin_backup_*.zip.tmp
 garmin_backup_*.zip.failed
+.garmin-restore-*/
 
 # Per-device user configuration (template only is committed)
 garmin_analytics.toml

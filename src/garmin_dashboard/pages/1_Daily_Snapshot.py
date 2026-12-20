@@ -139,7 +139,7 @@ activities = load_activities_local_day(mtime, chosen, limit=50)
 if not any_series:
     st.info(
         f"No intraday data in the warehouse for {chosen.isoformat()}. "
-        "Wear the watch through the day and re-run `scripts/sync.ps1`."
+        "Wear the watch through the day and click *Run sync now*."
     )
 else:
     day_start = datetime.combine(chosen, datetime.min.time())

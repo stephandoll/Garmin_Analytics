@@ -90,7 +90,7 @@ activity_days = load_zone_recovery_activity_days(
 )
 
 if df.empty or not selected_sports:
-    st.info("No activity zone data in this window. Widen the window or run `.\\scripts\\sync.ps1`.")
+    st.info("No activity zone data in this window. Widen the window or click *Run sync now*.")
     st.stop()
 
 active = df[df["total_zone_minutes"] > 0]

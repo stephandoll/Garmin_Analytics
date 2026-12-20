@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import sys
 from datetime import UTC, datetime, timedelta
@@ -42,7 +43,7 @@ def test_check_venv_fail_when_missing(tmp_path):
 
 def test_check_venv_ok_when_running_under_expected_venv(tmp_path, monkeypatch):
     fake_repo = tmp_path / "Garmin_Analytics"
-    py = fake_repo / ".venv" / "Scripts" / "python.exe"
+    py = fake_repo / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     py.parent.mkdir(parents=True)
     py.write_text("")  # presence only
     monkeypatch.setattr(sys, "executable", str(py))

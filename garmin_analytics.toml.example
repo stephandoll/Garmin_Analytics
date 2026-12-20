@@ -2,8 +2,7 @@
 #
 # Copy to `garmin_analytics.toml` (git-ignored) and edit. Read by every
 # component (sync, dashboard, MCP server, backup, bootstrap, doctor).
-# Backed up inside every ZIP produced by scripts/backup.ps1 so a restore
-# on a new device picks up the same settings.
+# Keep a separate copy for migration; the warehouse ZIP contains data only.
 
 [user]
 # IANA timezone name. Auto-detected at bootstrap via tzlocal; override
@@ -21,7 +20,7 @@ pace = "min/mi"  # "min/mi" | "min/km"
 # All paths may be absolute or relative to the repo root.
 db_path = "./garmin_data.db"
 raw_files_dir = "./garmin_files"
-backup_dest = "D:/Backups/Garmin"  # change to your preferred destination
+backup_dest = "~/Backups/Garmin"  # change to your preferred destination
 log_dir = "./logs"
 
 [logging]

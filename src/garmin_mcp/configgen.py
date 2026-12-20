@@ -109,8 +109,9 @@ def default_python_executable(repo_root: Path | None = None) -> Path:
         candidates = [repo / ".venv" / "bin" / "python"]
     for cand in candidates:
         if cand.is_file():
-            return cand.resolve()
-    return Path(sys.executable).resolve()
+            # On Linux the venv executable is a symlink. Its target has no project packages.
+            return cand
+    return Path(sys.executable).absolute()
 
 
 def default_config_path(client: str) -> Path:
@@ -158,7 +159,9 @@ def build_entry(
     spec = _client_spec(client)
     repo = Path(repo_root).resolve() if repo_root else _REPO_ROOT
     python = (
-        Path(python_executable).resolve() if python_executable else default_python_executable(repo)
+        Path(python_executable).expanduser().absolute()
+        if python_executable
+        else default_python_executable(repo)
     )
 
     entry: dict[str, Any] = {

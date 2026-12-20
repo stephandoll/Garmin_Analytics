@@ -1,0 +1,2 @@
+scripts/bash/*.sh text eol=lf
+scripts/bash/*.bash text eol=lf

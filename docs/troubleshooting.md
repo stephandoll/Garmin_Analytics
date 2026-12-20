@@ -1,18 +1,22 @@
 # Troubleshooting
 
-> Start every debugging session with `scripts\doctor.ps1`. Then read
+> Start with `./scripts/bash/doctor.sh` on Linux or `scripts\doctor.ps1` on Windows. Then read
 > the right log under `<log_dir>` (defaults to `./logs`). This page
 > covers the common failures and the structured way to interpret them.
 
-## Step 1: `doctor.ps1`
+## Step 1: run doctor
+
+```bash
+./scripts/bash/doctor.sh
+systemctl --user list-timers 'garmin-analytics-*'
+```
 
 ```powershell
 .\scripts\doctor.ps1
 ```
 
-`doctor.ps1` is read-only and prints a colored, line-by-line report.
-Exit code is 0 only when every check passes. Each check has one of
-three outcomes:
+Doctor prints a line-by-line report and exits nonzero on failure.
+Each check has one of three outcomes:
 
 | Marker | Meaning |
 | --- | --- |
@@ -33,13 +37,11 @@ The checks, in order:
    `garminconnect` is checked too.
 5. **`garmin_data.db` exists** and is readable.
 6. **OAuth tokens exist** at `~/.garminconnect/<id>/`.
-7. **`garmin info`** runs cleanly (verifies the upstream pipeline can
-   read the DB).
+7. **`last_sync.json`** is present and recent (warn if missing or stale;
+   fail if the last run reported an error).
 8. **MCP server boots** and responds to a `tools/list` request.
 9. **MCP configs in detected clients** reference paths that exist.
-10. **Scheduled tasks** (if registered) are enabled.
-11. **`last_sync.json`** is present and recent (warn at >24h, fail at
-    >7d behind).
+10. **The interpreter can import the server** in a separate process.
 
 ## Step 2: read the right log
 
@@ -77,28 +79,24 @@ also returns 403 sometimes during partial outages.
 **Fix:**
 
 ```powershell
-.\.venv\Scripts\python.exe -m garmin_health_data auth
+.\.venv\Scripts\garmin.exe auth
 ```
 
-(Or `garmin auth` if `.venv` is activated.)
+On Linux use `./scripts/bash/auth.sh` in a terminal. If scheduled sync
+fails, check `journalctl --user -u garmin-analytics-sync.service` and
+`logs/sync_extract.log`.
 
 You'll be prompted for email + password and, if your account has MFA
 enabled, the code. Tokens land under `~/.garminconnect/<id>/`. Re-run
 sync.
 
-If `garmin auth` itself fails, see [auth.md](auth.md) for the MFA
-flow and the Cloudflare delay.
+If `garmin auth` itself fails, see [auth.md](auth.md) for the MFA flow.
 
-### Sync: takes forever on first run
+### Sign-in: HTTP 429 or `Too Many Requests`
 
-**Cause:** Garmin's Cloudflare bot protection. The upstream auth
-client has a deliberate 30-45s pre-submit delay to avoid 429 rate
-limits. A multi-year backfill is therefore slow on first run (~30 min
-for 10 years is common on similar tools) but completes unattended.
-
-**Fix:** patience. If Garmin pushes back mid-run (any 429s in
-`sync.log`), wait an hour and re-run `backfill.ps1` -- it resumes from
-the last successful date.
+Stop login attempts and follow the [rate-limit guidance](auth.md#http-429-during-sign-in).
+The upstream client can try several strategies in one run. A 429 while
+loading the login page is not a password or MFA rejection.
 
 ### Backfill: `DONE with N failed chunk(s)` (exit code 3)
 
@@ -137,7 +135,7 @@ by Garmin's bot protection, or no network at all.
 2. Run `.\scripts\doctor.ps1` — it checks tokens and the last-sync
    timestamp.
 3. If tokens are stale, re-authenticate by running
-   `.venv\Scripts\garmin login` and then re-run `backfill.ps1`.
+   `.venv\Scripts\garmin auth` and then re-run `backfill.ps1`.
 
 ### Sync: `database is locked`
 

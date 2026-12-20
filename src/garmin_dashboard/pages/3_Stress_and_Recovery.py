@@ -30,7 +30,7 @@ df = load_daily_health_history(mtime, days=history_days)
 
 if df.empty:
     st.info(
-        "No health data yet. Run `.\\scripts\\sync.ps1` to pull stress, sleep, and "
+        "No health data yet. Click *Run sync now* to pull stress, sleep, and "
         "heart-rate data from Garmin Connect, then refresh."
     )
     st.stop()

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
+from garmin_analytics.sync_lock import sync_lock
 from garmin_dashboard.components import sync_status
 
 
@@ -34,6 +36,15 @@ def test_trigger_sync_uses_injected_spawner(tmp_path: Path):
     # and the script path must appear somewhere in the args.
     cmd = calls[0]["cmd"]
     assert any(str(script) == c for c in cmd)
+    assert calls[0]["kwargs"]["cwd"] == str(sync_status._repo_root())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX advisory locks")
+def test_sync_probe_distinguishes_active_and_stale_locks(tmp_path: Path):
+    path = tmp_path / ".sync.lock"
+    with sync_lock(path):
+        assert sync_status._sync_lock_held(path)
+    assert path.exists() and not sync_status._sync_lock_held(path)
 
 
 def test_trigger_sync_refuses_when_lock_held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

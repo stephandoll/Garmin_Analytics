@@ -64,7 +64,7 @@ all = [
 
 [project.scripts]
 garmin-mcp = "garmin_mcp.server:main"
-garmin-analytics-doctor = "garmin_analytics.doctor:main"
+garmin-analytics-doctor = "garmin_analytics.diagnostics:main"
 garmin-course-surface-backfill = "garmin_analytics.course_surface:main"
 
 [project.urls]

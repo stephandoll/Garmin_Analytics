@@ -3,7 +3,7 @@
 Every component (sync, backup, dashboard, MCP server, bootstrap, doctor)
 loads its settings through :func:`load_config`. Defaults come from
 ``garmin_analytics.toml.example`` (committed to git); user overrides live
-in ``garmin_analytics.toml`` (git-ignored, captured in every backup ZIP).
+in ``garmin_analytics.toml`` (git-ignored, kept separately from data ZIPs).
 
 The config is intentionally a *single* source of truth: changing a
 setting in one place propagates to every component on the next process
@@ -31,7 +31,7 @@ import os
 import sys
 from dataclasses import dataclass, field, fields, is_dataclass
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Literal, TypeVar, cast, get_args, get_origin, get_type_hints
 
 if sys.version_info >= (3, 11):
@@ -88,7 +88,7 @@ class UnitsConfig:
 class PathsConfig:
     db_path: str = "./garmin_data.db"
     raw_files_dir: str = "./garmin_files"
-    backup_dest: str = "./backups"
+    backup_dest: str = "~/Backups/Garmin"
     log_dir: str = "./logs"
 
 
@@ -203,6 +203,8 @@ class Config:
 
     def resolve(self, raw_path: str | os.PathLike[str]) -> Path:
         """Resolve a ``[paths]`` entry to an absolute :class:`Path`."""
+        if os.name != "nt" and PureWindowsPath(raw_path).drive:
+            raise ConfigError(f"Replace Windows path {raw_path!r} with a local path in the TOML.")
         candidate = Path(raw_path).expanduser()
         if candidate.is_absolute():
             return candidate
@@ -241,6 +243,12 @@ class Config:
     def data_dir(self) -> Path:
         """Directory that holds ``garmin_data.db`` and ``last_sync.json``."""
         return self.db_path.parent
+
+    def validate_extraction_paths(self) -> None:
+        """Upstream derives its lifecycle directory from --db-path."""
+        expected = self.db_path.resolve().parent / "garmin_files"
+        if self.raw_files_dir.resolve() != expected.resolve():
+            raise ConfigError(f"[paths].raw_files_dir must point to {expected} for extraction.")
 
 
 # ---------------------------------------------------------------------------

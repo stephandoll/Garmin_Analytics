@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from garmin_mcp import configgen
 def fake_repo(tmp_path: Path) -> Path:
     """A pretend repo with a venv layout so default_python_executable resolves."""
     repo = tmp_path / "Garmin_Analytics"
-    venv_python = repo / ".venv" / "Scripts" / "python.exe"
+    venv_python = repo / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     venv_python.parent.mkdir(parents=True)
     venv_python.write_text("")  # presence is what matters; not executed in tests
     return repo
@@ -30,7 +31,21 @@ def test_build_entry_copilot_uses_stdio_type_and_tools_wildcard(fake_repo):
     assert e["args"] == ["-m", "garmin_mcp.server"]
     assert e["tools"] == ["*"]
     assert Path(e["cwd"]) == fake_repo.resolve()
-    assert Path(e["command"]).name == "python.exe"
+    assert Path(e["command"]) == fake_repo / ".venv" / (
+        "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX venv layout")
+def test_venv_symlink_is_not_resolved_to_system_python(tmp_path):
+    base = tmp_path / "python3"
+    base.touch()
+    venv = tmp_path / ".venv/bin/python"
+    venv.parent.mkdir(parents=True)
+    venv.symlink_to(base)
+    for override in (None, venv):
+        entry = configgen.build_entry("copilot", repo_root=tmp_path, python_executable=override)
+        assert Path(entry["command"]) == venv
 
 
 def test_build_entry_vscode_no_tools_wildcard(fake_repo):

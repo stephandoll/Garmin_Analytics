@@ -30,7 +30,9 @@ from typing import Any
 import streamlit as st
 
 from garmin_analytics.config import Config, load_config
+from garmin_analytics.diagnostics import check_oauth_tokens
 from garmin_analytics.logging_setup import read_last_sync_status
+from garmin_analytics.sync_lock import sync_lock
 
 __all__ = ["render_sync_banner", "trigger_sync"]
 
@@ -72,11 +74,7 @@ def _sync_script_path() -> Path:
 
 
 def _sync_lock_path() -> Path:
-    try:
-        cfg = load_config()
-        return cfg.raw_files_dir / ".sync.lock"
-    except Exception:
-        return _repo_root() / "garmin_files" / ".sync.lock"
+    return load_config().raw_files_dir / ".sync.lock"
 
 
 def _sync_lock_held(lock_path: Path | None = None) -> bool:
@@ -84,6 +82,9 @@ def _sync_lock_held(lock_path: Path | None = None) -> bool:
     if not path.exists():
         return False
     try:
+        if platform.system() != "Windows":
+            with sync_lock(path) as acquired:
+                return not acquired
         with path.open("a+b"):
             return False
     except OSError:
@@ -149,7 +150,8 @@ def trigger_sync(
         child_env["PYTHONUTF8"] = "1"
         spawner(
             cmd,
-            cwd=str(path.parent.parent),
+            cwd=str(_repo_root()),
+            stdin=subprocess.DEVNULL,
             stdout=log_handle,
             stderr=subprocess.STDOUT,
             env=child_env,
@@ -176,11 +178,7 @@ def trigger_sync(
 
 def _launch_log_path() -> Path | None:
     """Pick a per-launch log file under the configured log dir, if possible."""
-    try:
-        cfg = load_config()
-        log_dir = Path(cfg.paths.log_dir)
-    except Exception:
-        log_dir = _repo_root() / "logs"
+    log_dir = load_config().log_dir
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -193,11 +191,17 @@ def render_sync_banner(config: Config | None = None) -> None:
     """Render the sync-health banner. Returns nothing; writes to Streamlit."""
     status = read_last_sync_status(config=config)
     now = datetime.now(tz=UTC)
+    needs_login = platform.system() != "Windows" and check_oauth_tokens().status != "ok"
 
     cols = st.columns([5, 1])
 
     with cols[0]:
-        if status is None:
+        if needs_login:
+            st.warning(
+                "Showing local data. To enable sync, run `./scripts/bash/auth.sh` "
+                "in a terminal from the repository root, then refresh."
+            )
+        elif status is None:
             st.error(
                 "No sync history yet. Click *Run sync now* or wait for the "
                 "scheduled task to populate the warehouse.",
@@ -227,7 +231,7 @@ def render_sync_banner(config: Config | None = None) -> None:
                 )
 
     with cols[1]:
-        if st.button("Run sync now", width="stretch", key="run_sync_now_btn"):
+        if st.button("Run sync now", width="stretch", key="run_sync_now_btn", disabled=needs_login):
             ok, message = trigger_sync()
             if ok:
                 st.toast(message, icon="🔄")

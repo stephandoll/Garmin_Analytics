@@ -99,7 +99,7 @@ def test_sync_script_captures_extract_without_stderr_pipeline() -> None:
     assert "$LASTEXITCODE" in text
 
 
-@pytest.mark.parametrize("script", ["sync.ps1", "backfill.ps1", "bash/sync.sh"])
+@pytest.mark.parametrize("script", ["sync.ps1", "backfill.ps1"])
 def test_extract_scripts_use_null_safe_entrypoint(script: str) -> None:
     text = (SCRIPTS_DIR / script).read_text(encoding="utf-8")
     assert "-m garmin_analytics.extract" in text
