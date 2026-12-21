@@ -10,8 +10,9 @@ every MCP tool's contract, see [mcp-tools.md](mcp-tools.md).
 ```
             Garmin Connect (cloud)
                     |
-                    | scripts/sync.ps1 -> garmin extract
-                    |                 -> plan/event calendar sync
+                    | scripts/sync.ps1 or scripts/bash/sync.sh
+                    | -> garmin_analytics.extract
+                    | -> optional calendar and weather enrichment
                     v
    +--------------------------------------------+
    |  Local warehouse (git-ignored)             |
@@ -31,16 +32,19 @@ every MCP tool's contract, see [mcp-tools.md](mcp-tools.md).
             Copilot CLI + VS Code + Claude Desktop
 ```
 
-The local SQLite database is the single source of truth. Every other
-component is a thin presenter on top of it. The dashboard and analytics
-MCP tools open the DB read-only, so they can run concurrently with a
-scheduled `garmin extract` writing to it (thanks to WAL mode). The
-training-plan create tool is the exception: it can write a local plan
-artifact and, when explicitly enabled and confirmed, schedule workouts
-in Garmin Connect. Daily sync also attempts a non-fatal Garmin Connect plan/event calendar
-pull and writes normalized planned workouts and events into analytics-owned
-SQLite tables for dashboard use. A JSON cache is still written for
-compatibility/debugging.
+SQLite is the source of truth for analytics. After warehouse initialization,
+dashboard and MCP queries use read-only connections. The dashboard can
+also launch a sync, refresh forecasts and export files. Plan creation can
+write a local artifact and, when explicitly enabled and confirmed, schedule
+Garmin workouts. See [privacy and external services](../README.md#privacy).
+
+Both sync launchers use `garmin_analytics.extract`, a compatibility wrapper
+around the upstream CLI. Normal incremental sync applies retention unless
+skipped. After a successful extract, calendar sync can populate local
+workout, event and course tables plus a JSON cache. Weather backfill is
+also optional. These enrichment failures do not turn a successful extract
+into a failed one. Historical backfill processes downloads in chunks;
+it is not the incremental sync workflow.
 
 ## Data warehouse
 
@@ -49,32 +53,40 @@ The warehouse is created and maintained by the upstream
 package. We do not fork or re-implement that pipeline -- we configure
 it, schedule it, back it up, and read from it.
 
-### 38 tables across 7 categories
+### Upstream schema by version
+
+The `garmin-health-data` 2.11.2 models in the lock-file version declare
+the following 38 tables. Installation uses the range in `pyproject.toml`,
+not an exact version. Use `garmin_schema()` for the current warehouse;
+not every table or measurement is available on every installation.
 
 | Category | Tables |
 | --- | --- |
-| User & profile (2) | `user_profile`, `user_settings` |
-| Activities (12) | `activity`, `activity_lap`, `activity_split`, `activity_set`, `activity_zone_minutes`, `activity_hr_timeinzones`, `activity_power_timeinzones`, `activity_path`, `activity_ts_metric`, `activity_ts_metric_downsampled`, `activity_weather`, `activity_workout` |
-| Sleep (7) | `sleep`, `sleep_level`, `sleep_movement`, `sleep_restless_moment`, `sleep_summary`, `spo2`, `hrv` |
+| User & profile (3) | `user`, `user_profile`, `body_composition` |
+| Activities (12) | `activity`, `activity_lap_metric`, `activity_split_metric`, `activity_path`, `activity_ts_metric`, `activity_ts_metric_downsampled`, `supplemental_activity_metric`, `strength_exercise`, `strength_set`, `running_agg_metrics`, `cycling_agg_metrics`, `swimming_agg_metrics` |
+| Sleep (6) | `sleep`, `sleep_level`, `sleep_movement`, `sleep_restless_moment`, `spo2`, `hrv` |
 | Health time-series (8) | `heart_rate`, `stress`, `respiration`, `body_battery`, `steps`, `floors`, `intensity_minutes`, `breathing_disruption` |
-| Training (4) | `training_load`, `training_readiness`, `vo2_max`, `race_predictions` |
-| Records (2) | `personal_record`, `personal_record_history` |
-| Cycle tracking (3) | `cycle_period`, `cycle_event`, `cycle_symptom` |
+| Training (5) | `training_load`, `training_readiness`, `vo2_max`, `race_predictions`, `acclimation` |
+| Records (1) | `personal_record` |
+| Cycle tracking (3) | `menstrual_cycle_day`, `menstrual_cycle_summary`, `menstrual_cycle_tag` |
 
-Garmin Analytics also owns a few local augmentation tables that are not
-part of upstream `garmin-health-data`: `garmin_planned_workout`,
-`garmin_calendar_event`, and `garmin_course_detail`. These are populated
-by the plan/event calendar sync and feed the Event Readiness dashboard.
+`weather.py` creates `activity_weather`. Plan/event calendar sync populates
+`garmin_planned_workout`, `garmin_calendar_event` and `garmin_course_detail`
+for Planning. These are project-owned tables, not upstream models.
 `garmin_course_detail` stores fetched Garmin course summaries, route
 geometry, elevation profiles, and raw course detail JSON keyed by
 `course_id`; event rows are refreshed on successful calendar syncs so
 Garmin Connect route edits update local distance, elevation, and course
 metadata.
 
+`db_compat_views.py` normalizes differences between supported versions
+and test fixtures. Analytics readers use `v_activity`, `v_intraday_*`,
+`v_activity_ts_metric` and `v_personal_record`. These are views, not
+additional raw tables.
+
 ### Sample rates
 
-Garmin Analytics captures the **full intraday stream** -- not just
-daily summaries:
+Examples of typical recordings, not guaranteed coverage or cadence:
 
 | Metric | Sample rate | Table |
 | --- | --- | --- |
@@ -94,49 +106,50 @@ on the day of my long run").
 
 ### Performance & integrity
 
-* **WAL mode** is enabled on first open of the DB by
-  `src/garmin_analytics/db.py`. This lets dashboard / MCP readers run
-  concurrently with `garmin extract` writers.
+* **Initialization** in `src/garmin_analytics/db.py` needs write access
+  to enable WAL and install indexes and compatibility views before opening
+  readers. WAL lets concurrent readers observe committed writes.
 * **Read-only connections** for analytics, dashboard, and MCP:
   `mode=ro` + `PRAGMA query_only=ON` + 64 MB cache.
 * **Analytics-side indexes** are applied idempotently by
-  `db_analytics_indexes.sql` on first open:
+  `db_analytics_indexes.sql` where the schema supports them. Examples
+  below use fixture names; production schemas can use `activity_type_key`
+  and `timestamp` instead of `sport` and `ts`:
   * `activity(sport, start_ts)` -- similarity + recent_activities
   * `activity(start_ts)` -- weekly rollups
   * `heart_rate(user_id, ts)`, `stress(user_id, ts)`,
     `body_battery(user_id, ts)` -- intraday day slices
   * `training_load(user_id, date)` -- CTL/ATL/TSB rollups
-* **Per-query 30s timeout** in the MCP `garmin_query` tool via SQLite
-  `progress_handler` + watchdog thread.
+* **MCP query timeout**: a watchdog calls `interrupt()` after at most
+  30 seconds. `[mcp].query_timeout_sec` can lower the limit.
 
 ### Storage growth
 
-Per-second `activity_ts_metric` dominates DB size (~93% per upstream
-docs). Use `garmin downsample` + `garmin prune` from the
-[`garmin-health-data`](https://pypi.org/project/garmin-health-data/)
-CLI for retention:
+High-frequency `activity_ts_metric` rows can dominate database size.
+By default incremental sync asks the upstream extractor to downsample
+records older than 12 months into 60-second buckets **and prune raw
+rows at the same age**. Review `[sync]` and [back up](backup-and-restore.md)
+before changing retention. `-SkipRetention` / `--skip-retention` bypasses
+this policy for one incremental sync.
 
-* Keep raw for the last 12 months (configurable in
-  `garmin_analytics.toml`).
-* Older raw is downsampled to 60-second buckets in
-  `activity_ts_metric_downsampled`.
-* Even older raw can be pruned.
-
-The analytics layer reads the downsampled table when raw is gone, so
-charts and MCP tools stay consistent regardless of retention age.
+The intraday reader can use `activity_ts_metric_downsampled` when raw
+samples are absent. Aggregates cannot recover lost resolution; metrics
+requiring continuous raw power may be unavailable.
 
 ## Analytics layer (`src/garmin_analytics/`)
 
-Pure-Python, dependency-light, fully unit-tested. Imports nothing from
-the dashboard or MCP packages.
+Keep analytics independent of the presentation layers. The diagnostics
+entry point also imports MCP configuration helpers and builds the server
+for its in-process check.
 
 | Module | Responsibility |
 | --- | --- |
 | `config.py` | Loads `garmin_analytics.toml` (single source of truth). |
-| `logging_setup.py` | Uniform JSON-lines + plain-text logging for every entrypoint; rotates daily; writes `last_sync.json`; Windows toast on failure. |
+| `logging_setup.py` | Rotating sync/backup logs, `last_sync.json` helpers and optional Windows failure notifications. |
+| `extract.py`, `sync.py` | Upstream extraction compatibility and the POSIX sync/backfill driver. |
 | `timeutil.py` | Tz-aware day / week bucketing. Anchors weeks to Monday in user's local TZ. |
 | `units.py` | SI <-> user-preferred conversions (mi/km, ft/m, F/C, lb/kg, min/mi vs. min/km). |
-| `db.py` | Read-only SQLite connection helpers (WAL, PRAGMAs). |
+| `db.py`, `db_compat_views.py` | Warehouse initialization, read/write connection helpers, account checks and schema normalization. |
 | `schema.py` | Table / column introspection + cached catalog. |
 | `sport_taxonomy.py` | Sport-family mapping (road_cycling, trail_running, ...). |
 | `zones.py` | Resolve HR / power zones at a point in time. |
@@ -144,7 +157,9 @@ the dashboard or MCP packages.
 | `intraday.py` | 24h alignment + smoothing. Falls back to downsampled table when raw is pruned. |
 | `similarity.py` | Family-aware similar-activity search with tunable bands. |
 | `queries.py` | Parameterized SQL helpers. |
-| `weather.py` | Open-Meteo client + `activity_weather` upserts. |
+| `weather.py`, `weather_forecast.py` | Activity backfill and independent manual stage forecasts from [Open-Meteo](https://open-meteo.com/). |
+| `course_surface.py` | Optional surface estimates from [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) through Overpass. |
+| `training_plans.py`, `garmin_workouts.py` | Plan proposals, local artifacts and gated Garmin scheduling. |
 | `training_plan_sync.py` | Garmin Connect scheduled workout/event calendar pull + SQLite tables and compatibility cache. |
 | `backup.py` | Online SQLite snapshot + ZIP + verify + rotate. |
 | `bootstrap.py` | The interactive setup wizard. |
@@ -174,9 +189,10 @@ the selection. The old report URLs have no aliases. `components/layout.py`
 and `components/charts.py` apply shared grid and Plotly styles; light and dark
 colors live in the project's `.streamlit/config.toml`.
 
-Every page reads through `_data.py`, which uses `@st.cache_data` with
-cache keys derived from `(db_mtime, params)`. The cache invalidates
-the instant `garmin_data.db` is updated.
+Dashboard loaders in `_data.py` use `@st.cache_data` with keys derived
+from the request and a warehouse change marker. The marker accounts for
+the main database and WAL sidecar, so a rerun can pick up committed data
+before a checkpoint.
 
 Routes uses one disk-cached GPS aggregation for the selected sport. The
 map, counts and top segments all use the same period (all history or one year).
@@ -220,40 +236,35 @@ tools/
   training_plan_tools.py      # propose/create training plans
 ```
 
-Tool docstrings follow a strict convention (1-sentence Returns,
-"Use when", "Don't use when", units & ranges, point caps). A guard
-test in `tests/test_mcp_server.py` fails CI if a new tool is added
-without those sections.
+Tool descriptions include `Returns:`, `Args:` for tools with inputs,
+`Use when:` and `Don't use when:`. `tests/test_mcp_server.py` checks
+the common section markers and compares catalog headings with the
+registered input schemas. Example responses still need manual review.
 
 ## Smoothing & downsampling
 
 Four-layer strategy (each layer owns one problem):
 
-1. **Storage** (`garmin downsample` / `garmin prune`): older raw goes
-   to 60s buckets in `activity_ts_metric_downsampled`; even older raw
-   can be pruned.
-2. **Analytics** (`intraday.py` / `metrics.py`): pandas resampling
-   with a `target_points` parameter; auto-falls-back to the
-   downsampled table.
-3. **Dashboard** (Streamlit pages): Plotly `Scattergl` for any series
-   > 500 points after analytics-layer downsampling; sidebar slider
-   for rolling window size.
-4. **MCP tools**: mandatory 500-point cap per series, enforced before
-   serialization. Tools echo the actual grain + point count in the
-   response.
-
-LLM context budget is the hard ceiling -- even if a user asks for finer
-grain, the safety layer caps at 500 points per metric and the tool
-returns a clear note about the cap.
+1. **Storage**: upstream retention determines available resolution.
+2. **Analytics**: `intraday.py` groups samples into elapsed-time buckets,
+   averages values, preserves available min/max envelopes and optionally
+   smooths the result.
+3. **Dashboard**: reports choose their own windows and point budgets.
+   Daily snapshot offers a rolling-window slider.
+4. **MCP intraday tools**: each series is limited to the lowest of the
+   requested, configured and 500-point limits. Read `grain_seconds`,
+   `points` and `truncated` rather than assuming native cadence.
 
 ## Testing
 
-* `tests/fixtures/build_fixture.py` -- deterministic 500 KB synthetic
-  SQLite DB used by every analytics test (no Garmin auth needed).
+* `tests/fixtures/build_fixture.py` -- generates synthetic SQLite databases
+  on demand. Pytest shares a temporary base and uses copies for mutations;
+  planning tests can include calendar tables. No account or checked-in DB.
 * `tests/test_*.py` -- unit tests for each module.
 * `tests/test_dashboard_smoke.py` -- runs every Streamlit page
   headlessly via `streamlit.testing.v1.AppTest`.
 * `tests/test_mcp_server.py` -- exercises the FastMCP wiring +
   enforces the docstring convention.
 * `tests/test_backup.py`, `tests/test_bootstrap.py`, etc.
-* CI: `ruff check`, `ruff format --check`, `pytest -q` on every push.
+* CI runs privacy checks, Ruff and offline pytest on pushes and pull
+  requests targeting `main`. See [CONTRIBUTING.md](../CONTRIBUTING.md).

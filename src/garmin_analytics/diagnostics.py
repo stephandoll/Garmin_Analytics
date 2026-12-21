@@ -1,6 +1,6 @@
 """Environment and warehouse health checks for the Garmin Analytics stack.
 
-This module is the pure-Python core behind ``scripts/doctor.ps1``. Each
+This module powers ``scripts/doctor.ps1`` and ``scripts/bash/doctor.sh``. Each
 check returns a :class:`Check` describing what was examined, the status,
 and a one-line human-readable message. The PowerShell wrapper formats
 the results into a table and exits non-zero if any check failed.
@@ -11,13 +11,11 @@ Design notes:
   and returns a :class:`Check`. No global state. Tests inject overrides
   via ``run_all_checks(*, ...)`` so the entire pipeline can be exercised
   without touching the real warehouse, OAuth tokens, or MCP configs.
-* **Warn vs fail.** Missing OAuth tokens, missing scheduled tasks, and
-  stale ``last_sync.json`` are warnings — they don't break the stack,
-  they just signal "something to look at". Missing venv, broken imports,
-  unreachable warehouse, and a broken MCP server are failures.
-* **Self-contained.** No third-party deps; everything uses stdlib. The
-  MCP handshake reuses our own ``garmin_mcp.server.build_server`` rather
-  than spawning a subprocess so the test runs in milliseconds.
+* **Warn vs fail.** Missing OAuth tokens, absent data and stale sync
+  status are warnings. Ambiguous accounts, unreadable databases, broken
+  imports and a failed MCP handshake are failures.
+* **MCP.** An in-process FastMCP client lists tools and calls the ping
+  tool. A separate interpreter process checks the server import.
 """
 
 from __future__ import annotations

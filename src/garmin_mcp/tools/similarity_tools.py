@@ -38,8 +38,8 @@ def find_similar_activities(
     Use to answer "show me similar rides" or "find runs like this one".
     Matching is by sport-family (so a road ride won't be compared to a
     Zwift session) + distance / elevation / duration bands. Loosen the
-    bands by passing larger pct values; set ``match_on_family=False`` to
-    fall back to bare ``sport`` matching when nothing fits.
+    bands by passing larger pct values; ``match_on_family=False`` allows
+    candidates from any sport.
     """
     tol = Tolerance(
         distance_pct=distance_pct,

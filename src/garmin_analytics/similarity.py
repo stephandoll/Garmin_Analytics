@@ -15,7 +15,7 @@ plus all of:
 The result is **ranked** by a weighted distance score so the closest
 matches come first, even if the bands are wide. Callers can loosen the
 bands via ``Tolerance``; if no matches survive, an opt-in fallback
-matches on bare ``sport`` instead of family.
+can remove the sport restriction entirely.
 """
 
 from __future__ import annotations

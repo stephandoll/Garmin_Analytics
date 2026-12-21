@@ -80,11 +80,7 @@ DAY_METRIC_TABLES: Final[dict[str, tuple[str, str]]] = {
 
 
 def auto_grain_for_range(start: datetime, end: datetime) -> int:
-    """Pick a default grain (seconds) for a time range.
-
-    Mirrors the rule documented in plan.md so tools, dashboard, and MCP
-    all behave consistently.
-    """
+    """Pick an initial bucket width in seconds for raw activity data over the cap."""
     span = max(timedelta(seconds=1), end - start)
     if span <= timedelta(hours=2):
         return 30

@@ -7,8 +7,8 @@ Three MCP clients are supported out of the box:
 * **VS Code Copilot Chat** — ``.vscode/mcp.json`` in this repo, schema
   ``{"servers": {"<name>": {"type": "stdio", "command": ..., "args": [...]}}}``.
 * **Claude Desktop** — ``%APPDATA%/Claude/claude_desktop_config.json``
-  on Windows or ``~/Library/Application Support/Claude/claude_desktop_config.json``
-  on macOS, schema
+  on Windows, ``~/Library/Application Support/Claude/claude_desktop_config.json``
+  on macOS or ``~/.config/Claude/claude_desktop_config.json`` elsewhere, schema
   ``{"mcpServers": {"<name>": {"command": ..., "args": [...]}}}``.
 
 The generator computes the absolute path to the project's Python
@@ -20,7 +20,7 @@ and produces:
 * A safe merge into an existing config — leaves unrelated server entries
   alone, replaces only the entry matching ``--name``.
 
-It is invoked by :mod:`scripts.bootstrap` during interactive setup, and
+It is invoked by :mod:`garmin_analytics.bootstrap` for selected clients, and
 is exposed as a standalone CLI for users who want to re-emit configs
 after moving the repo:
 
@@ -269,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
         "--print",
         dest="print_only",
         action="store_true",
-        help="Print the merged config to stdout (default).",
+        help="Print merged configs (default). Keep previews private: other entries may contain secrets.",
     )
     group.add_argument(
         "--write",

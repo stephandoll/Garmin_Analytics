@@ -35,6 +35,7 @@ from garmin_dashboard.components.charts import (
     activity_peak_curve_chart,
     adjusted_speed_pace_trend_chart,
     efficiency_factor_trend_chart,
+    has_weather_observations,
     peak_power_curve_chart,
     yoy_cumulative_chart,
 )
@@ -125,6 +126,11 @@ def _speed_and_efficiency(performance: pd.DataFrame, sport: str) -> None:
             elevation_unit=cfg.units.elevation,
         )
     )
+    if has_weather_observations(performance):
+        st.caption(
+            "Weather adjustment uses data from [Open-Meteo](https://open-meteo.com/) "
+            "([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/))."
+        )
     cols = metric_grid(4)
     latest = float(performance.iloc[-1]["adjusted_speed_mps"])
     cols[0].metric(

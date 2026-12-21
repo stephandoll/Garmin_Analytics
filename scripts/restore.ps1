@@ -1,3 +1,11 @@
+<#
+.SYNOPSIS
+  Verify and restore a Garmin backup from an exact ZIP path.
+.DESCRIPTION
+  Stop writers first. -Destination defaults to the configured database
+  directory. -Force permits replacing the database only, not merging raw
+  files or reusing SQLite sidecars. Settings and tokens are not restored.
+#>
 [CmdletBinding()]
 param(
   [Parameter(Mandatory=$true)][string]$ZipPath,

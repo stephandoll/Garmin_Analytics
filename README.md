@@ -1,10 +1,11 @@
 # Garmin Analytics
 
-> Local-first, privacy-first analytics for Garmin Connect data. SQLite
-> warehouse, Streamlit dashboard, and an MCP server so GitHub Copilot
-> (CLI + VS Code) and Claude Desktop can answer questions about your
-> fitness, sleep, stress, and training -- with analytics remaining local
-> and Garmin Connect writes explicitly gated.
+Explore your Garmin Connect data in a local Streamlit dashboard or ask
+questions through an MCP client such as Copilot CLI, VS Code or Claude
+Desktop. This unofficial project is not affiliated with or endorsed by Garmin.
+It uses [garmin-health-data](https://pypi.org/project/garmin-health-data/)
+for sign-in and extraction. A local database does **not** mean every
+operation is offline; see [Privacy](#privacy) before connecting a client.
 
 ## What you get
 
@@ -28,84 +29,88 @@
             Copilot CLI + VS Code + Claude Desktop
 ```
 
-* **38-table SQLite warehouse** with full intraday 24-hour metrics
-  (2-min HR, 3-min stress, 15-min steps, per-second activity telemetry)
-  plus sleep, training load, personal records, body composition, race
-  predictions, cycle tracking. See [docs/architecture.md](docs/architecture.md)
-  for the full catalog.
+* **SQLite warehouse** with intraday health measurements, activity
+  telemetry, sleep, training load and personal records. Coverage and
+  sampling depend on the device, upstream schema and retention policy.
+  See [architecture](docs/architecture.md).
 * **Streamlit dashboard**: a status-first overview with training and recovery
   alerts, seven-day health averages and links to the relevant reports.
   [Seven destinations](#launch-the-dashboard) cover everything from intraday
   readings and comparable activities to route maps and event planning.
-* **MCP server** with 30 tools that follow strict description
-  discipline so LLMs pick the right tool for the question. Analytics
-  tools are read-only; training-plan creation and Garmin push-back are
-  explicit, dry-run-first, and gated. Full catalog:
+* **MCP server** with 30 tools. Analytics tools are read-only.
+  Plan creation can save local files and, with opt-in and confirmation,
+  schedule Garmin workouts. The shipped default is a dry run. Full catalog:
   [docs/mcp-tools.md](docs/mcp-tools.md).
 * **Backup + restore** as portable ZIP files to any local / OneDrive /
   external location. See [docs/backup-and-restore.md](docs/backup-and-restore.md).
-* **Weather backfill** from Open-Meteo (no API key) so similar-ride
-  comparisons can correct for temperature swings.
+* **Weather context** from [Open-Meteo](https://open-meteo.com/) for
+  activity comparisons and an adjusted overlay in Performance > Trends.
 
-## First 5 minutes
+## Getting started
+
+To contribute without a Garmin account, use the [synthetic test setup](CONTRIBUTING.md).
+To move an existing warehouse, follow the [restore instructions](docs/new-device-setup.md)
+instead of starting a new sync.
 
 ### Prereqs
 
 * Python 3.11+ (`python --version`); 3.12 recommended
-* SQLite 3.35+ (`sqlite3 --version`)
+* Python's SQLite library 3.35+ (`python -c "import sqlite3; print(sqlite3.sqlite_version)"`)
 * Git
-* A Garmin Connect account (email + password; MFA supported)
+* A Garmin Connect account for downloads (sign in only in your terminal)
+
+```sh
+git clone https://github.com/stephandoll/Garmin_Analytics.git
+cd Garmin_Analytics
+```
+
+**Before first sync:** by default, sync contacts Garmin and sends outdoor
+activity start coordinates rounded to two decimals and the UTC date to
+Open-Meteo. That can reveal where you live or train. The examples below
+skip the initial download during setup and skip weather and retention on
+the first manual sync. For a persistent opt-out, edit the existing
+`[weather]` section in `garmin_analytics.toml` after bootstrap and set
+`enabled = false` **before** starting normal or scheduled syncs.
+
+The examples register the local server with Copilot CLI. Choose only
+clients you trust. [Client setup](mcp-configs/README.md) explains what
+is written and how to preview changes.
 
 ### Linux setup
 
-Use Python 3.12 or `uv` and Bash. The launchers use the checkout's
-`.venv/bin` directly; no PowerShell, Windows executable or activation is
-needed. For a **fresh** install:
+Use Bash and Python 3.11+ (or `uv`). The launchers use the checkout's
+`.venv/bin` directly:
 
 ```bash
-./scripts/bash/bootstrap.sh --clients copilot
+./scripts/bash/bootstrap.sh --non-interactive --initial-mode skip --clients copilot
+./scripts/bash/auth.sh
+./scripts/bash/sync.sh --days 30 --skip-weather --skip-retention
 ./scripts/bash/dashboard.sh
 ```
 
-**Moving an existing warehouse?** Copy your TOML separately and use
-`--restore-from` before the first sync. See the
-[Linux migration and systemd instructions](docs/new-device-setup.md#linux).
-Garmin login and MFA run in your terminal via `./scripts/bash/auth.sh`.
-The dashboard and MCP server can use restored data without a login.
+Omit `--clients copilot` in non-interactive mode to leave client files
+alone. Interactive Linux setup can also prompt for sign-in and scheduling.
+See [Linux migration and systemd](docs/new-device-setup.md#linux).
 
 ### Windows setup
 
 ```powershell
-git clone <your-fork> Garmin_Analytics
-cd Garmin_Analytics
-.\scripts\bootstrap.ps1
-```
-
-The bootstrap wizard handles:
-
-1. Creating `.venv` and installing the package with all extras
-   (`dashboard`, `mcp`, `weather`, and Garmin workout push support).
-2. Creating `garmin_analytics.toml` if missing (repo-relative data by default).
-3. Restoring from a `*.zip` backup if supplied.
-4. Garmin sign-in when needed for extraction (`garmin auth`).
-5. Initial data load: full multi-year backfill, last-30-days quick
-   start, or skip.
-6. Registering the MCP server in the clients you have installed
-   (Copilot CLI, VS Code, Claude Desktop).
-7. (Optional) Registering Windows scheduled tasks for daily sync and
-   weekly backup.
-8. Running `scripts/doctor.ps1` to verify the install.
-
-Add `-NonInteractive` to accept every default; useful for headless
-reinstalls.
-
-### Launch the dashboard
-
-```powershell
+.\scripts\bootstrap.ps1 -NonInteractive -InitialMode skip -Clients copilot
+.\.venv\Scripts\garmin.exe auth
+.\scripts\sync.ps1 -Days 30 -SkipWeather -SkipRetention
 .\scripts\dashboard.ps1
 ```
 
-Opens [http://localhost:8501](http://localhost:8501). On an existing install,
+Windows bootstrap does **not** sign you in. `-NonInteractive` skips
+wizard questions, not downloads; `-InitialMode skip` defers extraction
+until after sign-in. Without `-Clients`, Windows selects Copilot CLI and
+VS Code. Warnings about a missing warehouse, tokens or sync status are
+expected before first use. See [setup and migration](docs/new-device-setup.md).
+
+### Launch the dashboard
+
+Run `./scripts/bash/dashboard.sh` or `.\scripts\dashboard.ps1` to reopen
+[the local dashboard](http://127.0.0.1:8501). On an existing install,
 update the dashboard extra with `python -m pip install -e ".[dashboard]"`
 in the project environment (Python 3.11+, Streamlit 1.68+). Home still opens
 at `/`; replace bookmarks to the old individual reports.
@@ -126,16 +131,13 @@ carry your selection across; **Reset** returns to the destination's own controls
 
 ### Ask Copilot a question
 
-After `bootstrap.ps1` registers the MCP server, open Copilot CLI or
-VS Code Copilot Chat and try:
+After registering the MCP server, restart the selected client and try:
 
 > **You:** Is my fitness increasing? Show me my CTL trend over the last
 > 6 months.
 
-Copilot calls `fitness_trend(days=180)`, plots the CTL/ATL/TSB curve in
-its response, and identifies whether you're in a build, maintain, or
-overreaching phase. (See `docs/mcp-tools.md` for every tool the LLM
-can use.)
+`fitness_trend(days=180)` supplies the CTL, ATL and TSB series. The
+client decides how to present them. These estimates are not medical advice.
 
 ## Sample Copilot prompts
 
@@ -160,26 +162,24 @@ these:
 
 Bad / off-topic prompts the MCP server can't help with: create a
 TrainingPeaks plan, change zones, sync with Strava. Analytics tools are
-read-only; training-plan creation is a separate side-effecting flow that
-requires dry-run review, config opt-in, and confirmation before Garmin
-Connect writes.
+read-only. Preview a plan before creating it. Garmin Connect writes
+require an explicit push request, config opt-in, dry run off and confirmation.
 
 ## Day-to-day operation
 
-| You want | Run |
+| You want | Run in PowerShell |
 | --- | --- |
-| Daily incremental sync | `scripts\sync.ps1` (or schedule it; also refreshes Garmin Connect planned workouts and events when available) |
-| Multi-year backfill | `scripts\backfill.ps1 -StartYear 2018 -EndYear 2025` |
-| Weather backfill | `scripts\weather-backfill.ps1` |
-| Backup | `scripts\backup.ps1 -Dest D:\Backups\Garmin` |
-| Restore | `scripts\restore.ps1 -ZipPath D:\Backups\Garmin\garmin_backup_2026-05-31_080000.zip` |
-| Open the dashboard | `scripts\dashboard.ps1` |
-| Health check | `scripts\doctor.ps1` |
-| Re-register MCP clients | `scripts\install-mcp-configs.ps1` |
-| Bootstrap on a new device | `scripts\bootstrap.ps1` |
+| Daily incremental sync | `.\scripts\sync.ps1` (also refreshes planned workouts and events when enabled) |
+| Multi-year backfill | `.\scripts\backfill.ps1 -StartYear 2018 -EndYear 2025` |
+| Weather backfill | `.\scripts\weather-backfill.ps1` |
+| Backup | `.\scripts\backup.ps1 -Dest D:\Backups\Garmin` |
+| Restore | `.\scripts\restore.ps1 -ZipPath D:\Backups\Garmin\garmin_backup_20260531_080000.zip` |
+| Open the dashboard | `.\scripts\dashboard.ps1` |
+| Health check | `.\scripts\doctor.ps1` |
+| Register Copilot CLI | `.\scripts\install-mcp-configs.ps1 -Client copilot -Write` |
+| Bootstrap on a new device | [Windows setup](#windows-setup) |
 
-On Linux use `./scripts/bash/<name>.sh` with `--help` for the Bash
-options, e.g. `./scripts/bash/sync.sh --days 7`,
+On Linux use the Bash launchers, e.g. `./scripts/bash/sync.sh --days 7`,
 `./scripts/bash/backfill.sh --start-year 2018`,
 `./scripts/bash/backup.sh`, `./scripts/bash/restore.sh --zip /path/to/backup.zip`
 and `./scripts/bash/doctor.sh`. To register only Copilot CLI, use
@@ -196,12 +196,13 @@ contacting Garmin. Original downloaded payloads are not rewritten.
 
 ## Configuration
 
-A single TOML file, `garmin_analytics.toml`, captures every
-user-specific choice (paths, time zone, units, retention, dashboard
-defaults, MCP limits, training-plan output/push/calendar-sync settings,
-backup schedule). Ships as
-`garmin_analytics.toml.example`; `bootstrap.ps1` copies it in place
-and walks you through customizing it.
+A single TOML file, `garmin_analytics.toml`, configures paths, time zone,
+units, retention, dashboard defaults, MCP limits, training plans and
+POSIX backup defaults. Windows backup tasks use installer arguments.
+Bootstrap copies `garmin_analytics.toml.example` if absent and detects
+the time zone. Edit the local copy yourself. Normal incremental syncs
+apply `[sync]` downsampling and pruning unless you pass `--skip-retention`
+or `-SkipRetention`. Review these settings before importing older data.
 
 Dates, weeks and display times follow `[user].timezone`, not the host
 clock or a watch's recorded UTC offset. Dashboard and MCP display values
@@ -211,9 +212,10 @@ If multiple accounts are signed in, set the numeric `[user].user_id`
 in the matching local TOML. Mixed-account warehouses are rejected rather
 than silently merging health data or choosing a workout destination.
 
-`scripts/weekly_insights.py pull-data --end-date YYYY-MM-DD` uses the
-two complete local weeks preceding the anchor. Set `paths.insights_html`
-to an existing insights HTML document before using `write-entry`.
+`python scripts/weekly_insights.py pull-data --end-date YYYY-MM-DD` compares
+two consecutive seven-day windows ending the day before the anchor. Treat
+the output as sensitive. `write-entry` needs an existing compatible HTML
+log at `paths.insights_html`; desktop notification is optional.
 
 Training-plan proposals work without Garmin writes. To let MCP create
 or schedule reviewed plan workouts in Garmin Connect, explicitly opt in:
@@ -229,26 +231,35 @@ Secrets live separately:
   by `garmin auth` and reused by optional Garmin workout push. Never
   committed. Default-excluded from backups (override with
   `--include-tokens` only if you know why).
-* `.env` -- only needed if you wire up extra integrations.
+* No `.env` file is required. Enter credentials only in the terminal's sign-in prompts.
 
 ## Privacy
 
-* Your Garmin analytics data stays local. The MCP server runs over stdio
-  on `localhost`; the dashboard binds to `localhost`. Garmin Connect
-  workout writes happen only through the explicit training-plan creation
-  flow when push is enabled, dry-run is disabled, and the call is
-  confirmed.
-* The weather backfill sends a rounded start lat/long to Open-Meteo --
-  not the GPS trace, not anything that uniquely identifies you. Set
-  `[weather] enabled = false` in `garmin_analytics.toml` to disable.
+* The launchers bind the dashboard to loopback. The MCP server uses
+  stdio, not a network port. A connected client can read health and
+  location data and may send results to its AI provider. Review its
+  permissions and data policy. Don't paste real outputs into issues.
+* Normal sync downloads data from Garmin, including planned workouts and
+  events when enabled. The dashboard's sync button also starts this flow.
+  `create_training_plan` can write a local artifact outside dry-run mode.
+  Uploading workouts additionally requires `push_to_garmin=true`, config
+  opt-in and `confirm=true`. Explicitly use `dry_run=true` to preview.
+* Weather backfill sends the rounded location and date described above.
+  `--skip-weather` / `-SkipWeather` applies to one sync. On POSIX,
+  `backfill_on_sync = false` also stops automatic backfill. Use
+  `enabled = false` to disable backfill across platforms. **Refresh
+  forecast cache** separately sends stage coordinates rounded to three
+  decimals and dates, even if backfill is disabled.
 * Automatic course surface lookup is **off by default**. Enabling
   `[training_plans] course_surface_osm_enabled = true` sends sampled
   course midpoints at seven decimal places to the configured Overpass
   service for routes without surface data. This is separate from weather.
-  Existing explicit settings are preserved; review yours before syncing.
+  Running `garmin-course-surface-backfill` manually is a separate request:
+  even `--dry-run` can send coordinates; it skips saving the estimates.
 * Backups will contain potentially sensitive personal data (HR, GPS,
   body composition, cycle tracking). Choose a destination that is
-  local-only or end-to-end encrypted.
+  local-only or end-to-end encrypted. The optional token flag can include
+  **all** accounts in the token directory. Restore ignores bundled tokens.
 
 ## Documentation
 
@@ -275,7 +286,8 @@ You probably haven't run the initial sync. Run `scripts\sync.ps1 -Days 30`
 
 > "Copilot isn't finding the garmin tools."
 
-Re-register MCP configs: `scripts\install-mcp-configs.ps1`. Restart
+Re-register Copilot CLI with `.\scripts\install-mcp-configs.ps1 -Client copilot -Write`
+or `./scripts/bash/install-mcp-configs.sh --client copilot --write`. Restart
 Copilot CLI / VS Code afterward. Then verify in Copilot: "ping the
 garmin server" -- you should see `{ok: true, ts: ...}`.
 
@@ -289,15 +301,18 @@ For anything else: run `scripts\doctor.ps1` and read
 
 ## Contributing
 
-* `pytest -q -m "not needs_network"` runs the offline CI suite with
-  synthetic data. Live provider tests are marked `needs_network`.
-* `ruff check src tests scripts` for lint.
-* The MCP tool docstring convention is enforced by a guard test --
-  if you add a tool, your docstring must have `Returns:`, `Use when:`,
-  and `Don't use when:` sections. See `src/garmin_mcp/server.py` for
-  examples.
-* CI runs lint + tests on push.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for account-free setup, generated
+fixtures and the offline CI commands. Report security or privacy concerns
+[privately](SECURITY.md), not in a public issue.
 
 ## License
 
-MIT.
+The project code is [MIT licensed](LICENSE). That license does not cover
+Garmin services or third-party data. Use only accounts you are authorized
+to access and follow [Garmin's terms](https://www.garmin.com/en-US/legal/terms-of-use/).
+
+Weather data by [Open-Meteo](https://open-meteo.com/) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/));
+the dashboard derives adjusted trends and may average historical readings.
+The [free API terms](https://open-meteo.com/en/terms) restrict commercial
+use and request volume. Optional surface estimates use data from
+[OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL).

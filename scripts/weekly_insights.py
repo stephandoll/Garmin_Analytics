@@ -1,22 +1,6 @@
-"""Weekly Garmin fitness insights helper.
-
-Two modes, both designed to keep the Clawpilot weekly automation to a single
-shell-permission grant per phase:
-
-    python weekly_insights.py pull-data [--end-date YYYY-MM-DD]
-        Pulls every block the LLM needs and prints a single JSON object on
-        stdout. Includes pre-computed 7d-vs-prior-7d deltas, ACWR, HR-zone
-        totals, 90-day rolling card values, and triggered flags.
-
-    python weekly_insights.py write-entry < payload.json
-        Reads a JSON payload from stdin describing the new entry, splices it
-        into the insights HTML log above the most recent entry, optionally
-        updates headline cards, validates well-formedness (best-effort), and
-        fires the ai-float desktop notification. Prints a one-line summary.
-
-The agent's job is reduced to: (1) call pull-data, (2) write prose for the
-narrative sections, (3) call write-entry with the payload. No view/edit on
-the OneDrive HTML file required.
+"""Compare two trailing seven-day windows or add a reviewed entry to an
+existing insights HTML log. The JSON output can include private health
+data and local paths. Keep it private.
 """
 
 from __future__ import annotations
@@ -94,7 +78,7 @@ def _bucket_by_hr_zone(zone_seconds: dict[str, float]) -> dict[str, float]:
 
 
 def pull_data(end_date: _dt.date | None = None) -> dict[str, Any]:
-    """Compare the two complete local weeks preceding the anchor date."""
+    """Compare the two seven-day periods immediately before the local anchor date."""
     cfg = load_config()
     today = end_date or local_today(cfg)
     week_end = today - _dt.timedelta(days=1)  # last complete day
@@ -633,7 +617,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_write = sub.add_parser(
         "write-entry",
-        help="Read JSON payload from stdin (or --payload-file), splice + notify.",
+        help="Update paths.insights_html from stdin or --payload-file; notify if ai-float.exe is available.",
     )
     p_write.add_argument("--payload-file", help="Path to JSON file instead of stdin.")
 

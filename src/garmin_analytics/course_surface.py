@@ -256,11 +256,20 @@ def backfill_course_surfaces(
 
 
 def main(argv: Iterable[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="garmin-course-surface-backfill")
+    parser = argparse.ArgumentParser(
+        prog="garmin-course-surface-backfill",
+        description=(
+            "Estimate missing surfaces using OpenStreetMap contributors' data "
+            "(https://www.openstreetmap.org/copyright). This manual command can send "
+            "sampled coordinates to Overpass even when automatic lookup is disabled."
+        ),
+    )
     parser.add_argument("--start-date", default=None, help="Inclusive event date YYYY-MM-DD.")
     parser.add_argument("--end-date", default=None, help="Inclusive event date YYYY-MM-DD.")
     parser.add_argument("--course-id", action="append", default=[], help="Course ID to backfill.")
-    parser.add_argument("--dry-run", action="store_true", help="Estimate without writing raw_json.")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Skip saving estimates, not the Overpass requests."
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     start = date.fromisoformat(args.start_date) if args.start_date else None

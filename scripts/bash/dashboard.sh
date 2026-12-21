@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Launch the Garmin Analytics Streamlit dashboard.
 #
-# Activates the repo's virtualenv (creating it if needed), then runs
-# `streamlit run src/garmin_dashboard/Home.py` and opens the dashboard
-# in the default browser.
+# Uses the repo's virtualenv (creating it if needed) and binds Streamlit
+# to 127.0.0.1. By default Streamlit runs headless and the launcher opens a browser.
 #
 # Usage:
-#   ./scripts/bash/dashboard.sh [--port 8501] [--no-browser]
+#   ./scripts/bash/dashboard.sh [--port 8501] [--no-browser] [--no-headless]
+#   --no-browser skips the launcher browser request.
+#   --no-headless leaves Streamlit's headless setting to Streamlit.
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/common.bash" || exit 2
 
@@ -29,7 +30,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -h|--help)
-            sed -n '1,12p' "$0"
+            sed -n '2,10p' "$0"
             exit 0
             ;;
         *)

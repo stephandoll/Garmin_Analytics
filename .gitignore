@@ -1,16 +1,29 @@
 # --- Garmin data (NEVER commit) ----------------------------------------------
-garmin_data.db
-garmin_data.db-shm
-garmin_data.db-wal
-garmin_data.db-journal
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
 garmin_files/
+*.[Ff][Ii][Tt]
+*.[Ff][Ii][Tt].gz
+*.[Gg][Pp][Xx]
+*.[Gg][Pp][Xx].gz
+*.[Tt][Cc][Xx]
+*.[Tt][Cc][Xx].gz
 logs/
+*.log
+*.log.*
+backfill-failures-*.json
+tour_forecast_cache.json
 training_plans/
-exports/courses/
-exports/garmin-fitness-insights.html*
+garmin_connect_calendar.json
+exports/
+garmin-fitness-insights.html*
 
-# Backups produced by scripts/backup.ps1
-garmin_backup_*.zip
+# Warehouse backups and Garmin export archives
+*.[Zz][Ii][Pp]
 garmin_backup_*.zip.tmp
 garmin_backup_*.zip.failed
 .garmin-restore-*/
@@ -18,6 +31,7 @@ garmin_backup_*.zip.failed
 # Per-device user configuration (template only is committed)
 garmin_analytics.toml
 last_sync.json
+last_sync.json.tmp
 
 # Secrets
 .env
@@ -26,6 +40,7 @@ last_sync.json
 .secrets.baseline
 
 # Garmin OAuth tokens (live under ~/.garminconnect/ but guard against accidents)
+.garminconnect/
 garmin_tokens.json
 oauth1_token.json
 oauth2_token.json

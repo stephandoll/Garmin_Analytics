@@ -1,3 +1,10 @@
+<#
+.SYNOPSIS
+  Register a daily Garmin sync or refresh an existing task's action.
+.DESCRIPTION
+  Sign in and check sync, retention and weather settings first. -Time
+  applies only to a new task. Existing triggers and settings are preserved.
+#>
 [CmdletBinding()]
 param(
   [string]$TaskName = "Garmin Analytics Daily Sync",

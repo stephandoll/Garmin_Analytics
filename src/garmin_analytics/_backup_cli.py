@@ -104,8 +104,12 @@ def main(argv: list[str] | None = None) -> int:
     create = argparse.ArgumentParser(add_help=False)
     create.add_argument("--dest", help="Destination directory (default: paths.backup_dest).")
     create.add_argument("--require-mount", help="Refuse to write outside this active mount.")
-    create.add_argument("--db-only", action="store_true")
-    create.add_argument("--include-tokens", action="store_true")
+    create.add_argument("--db-only", action="store_true", help="Omit the entire raw file tree.")
+    create.add_argument(
+        "--include-tokens",
+        action="store_true",
+        help="Bundle files from all accounts under ~/.garminconnect (not restored). Off by default.",
+    )
     create.add_argument("--keep-last", type=int, help="Override backup.keep_last.")
     parser = argparse.ArgumentParser(prog="garmin_analytics._backup_cli", parents=[create])
     sub = parser.add_subparsers(dest="cmd")

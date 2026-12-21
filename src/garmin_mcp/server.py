@@ -109,9 +109,10 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
 
     @mcp.tool()
     def garmin_version() -> dict[str, Any]:
-        """Return server, schema, and ``garmin-health-data`` versions.
+        """Return installed package versions for troubleshooting.
 
-        Returns: ``{server, schema, garmin_health_data}`` semver strings.
+        Returns: ``{garmin_analytics, garmin_health_data, fastmcp, python}``.
+            Missing distribution versions can be null.
         Use when: debugging "why does my data look different?" -- compare
             versions across machines.
         Don't use when: answering user questions about training/health.
@@ -122,8 +123,10 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     def get_current_zones() -> dict[str, Any]:
         """Return current HR + power zones, FTP, max HR, and LTHR.
 
-        Returns: ``{hr_zones: [{zone, lower_bpm, upper_bpm}], power_zones,
-            ftp_watts, max_hr_bpm, lthr_bpm, effective_date}``.
+        Returns: ``{hr_zones: [{zone, name, low_bpm, high_bpm}],
+            power_zones: [{zone, name, low_watts, high_watts, ...}],
+            ftp_watts, max_hr, lthr, weight_kg, weight, units, effective_from}``.
+            Unavailable zones are null.
         Use when: the user asks "what are my zones?", or before reasoning
             about zone distribution, intensity, or polarization.
         Don't use when: the question is about historical zones at a
@@ -135,9 +138,9 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     def last_sync_status() -> dict[str, Any]:
         """Return ``last_sync.json`` so the LLM can warn on stale data.
 
-        Returns: ``{ts (iso8601), status ('ok'|'error'), duration_sec,
-            latest_date, err}`` -- or ``{status: 'unknown'}`` if no sync
-            has run yet.
+        Returns: ``{present, ts (local ISO), ts_utc, status, duration_sec,
+            latest_date, err, ...}`` or ``{present: false, status: 'missing',
+            ts: null}`` if the status file is absent or unreadable.
         Use when: starting any session, or before answering "what was my
             latest activity?" so you can caveat if data is stale.
         Don't use when: a query has just succeeded -- this adds noise.
@@ -149,7 +152,8 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     def garmin_schema() -> dict[str, Any]:
         """List warehouse tables + columns + row counts.
 
-        Returns: ``{tables: [{name, row_count, columns: [{name, type}]}]}``.
+        Returns: ``{table_count, tables: [{name, row_count,
+            columns: [{name, type, notnull, pk}]}]}``. Excludes views.
         Use when: composing a ``garmin_query`` and you need to know the
             schema. Call this once per session, then cache mentally.
         Don't use when: you already have the schema in context, or the
@@ -165,17 +169,16 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     ) -> dict[str, Any]:
         """Run a read-only SELECT/WITH query with SELECT-only enforcement.
 
-        Returns: ``{columns: [str], rows: [list], row_count, truncated,
-            sql, params_used}``. Truncated is True if more than ``max_rows``
-            matched.
+        Returns: ``{rows: [object], row_count, truncated, max_rows, columns}``.
+            Empty results omit columns. Check ``error`` for rejected queries.
+            Values retain warehouse units and UTC timestamps.
         Args:
             sql: a single SELECT or WITH ... SELECT statement. Other
                 statements (INSERT/UPDATE/DDL/PRAGMA/multiple statements)
                 are rejected at the safety layer.
-            params: positional or named bind values (str/int/float/bool/
-                bytes/None only).
-            max_rows: 1 .. 10000 (default 10000). Hard cap; the engine
-                cancels at 30s regardless.
+            params: optional list of scalar values for positional placeholders.
+            max_rows: positive, capped at 10000 and the configured limit.
+                The timeout is the configured value or 30s, whichever is less.
         Use when: a higher-level tool doesn't exist for the question, or
             you need to join across tables.
         Don't use when: a dedicated tool exists (``fitness_trend``,
@@ -223,8 +226,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Args:
             activity_id: Garmin activity id from ``recent_activities`` or
                 a similarity query.
-            include_laps: default True; set False to skip the laps array
-                for a smaller payload.
+            include_laps: default True; False leaves the laps array empty.
         Use when: the user asks about one specific activity in detail.
         Don't use when: you need the per-second telemetry stream -- use
             ``activity_intraday`` instead.
@@ -240,18 +242,20 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         grain_seconds: int | None = None,
         target_points: int = 500,
     ) -> dict[str, Any]:
-        """Return per-second telemetry for one activity, auto-downsampled.
+        """Return activity telemetry, downsampled when needed.
 
         Returns: ``{activity_id, series: {metric: {grain_seconds, source,
             points, truncated, units, display_unit, samples}}}``. Timestamps
             are local ISO with offset; values are raw units, display_value is converted.
         Args:
             activity_id: Garmin activity id.
-            metrics: subset of ``[heart_rate, power, cadence, speed,
-                altitude, temperature]``; None returns all available.
+            metrics: defaults to heart_rate, power, cadence, speed and
+                altitude. Also accepts distance, temperature and sensitive
+                position_lat/position_long (semicircles).
             grain_seconds: target bucket size in seconds (e.g. 30, 60,
-                300). None auto-picks: <=2h ride -> 30s, 2-6h -> 60s,
-                6-24h -> 300s, >24h -> 900s.
+                300). None keeps native cadence when possible. For raw
+                data over the cap, initial widths are 30s up to 2h,
+                60s up to 6h, 300s up to 24h, otherwise 900s.
             target_points: hard cap per metric (default 500, max 500).
                 Output is downsampled to fit even if grain_seconds would
                 produce more points.
@@ -278,7 +282,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             truncated, units: 'bpm', samples: [{ts, value}]}``.
         Args:
             date: ``YYYY-MM-DD`` in the user's local time zone.
-        Use when: charting one day's HR, computing daily resting HR, or
+        Use when: charting one day's HR, comparing daytime readings, or
             correlating HR with stress/body battery on the same day.
         Don't use when: you need multi-day trends -- use
             ``recovery_metrics`` (RHR trend) or ``garmin_query``.
@@ -292,8 +296,8 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         """Return the 3-min stress series + zone minutes for one day.
 
         Returns: ``{metric: 'stress', grain_seconds, source, points,
-            truncated, units: 'stress_score (0-100)', samples,
-            zone_minutes: {rest, low, medium, high}}``. Zones use Garmin's
+            truncated, units: '0-100', samples,
+            zones_minutes: {rest, low, medium, high}}``. Zones use Garmin's
             standard cutoffs (0-25 rest, 26-50 low, 51-75 medium, 76-100
             high).
         Args:
@@ -332,11 +336,11 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         """Return the 2-min respiration series for one day, capped at 500 points.
 
         Returns: ``{metric: 'respiration', grain_seconds, source, points,
-            truncated, units: 'breaths_per_minute', samples}``.
+            truncated, units: 'brpm', samples}`` (breaths per minute).
         Args:
             date: ``YYYY-MM-DD`` in the user's local time zone.
-        Use when: investigating sleep apnea, breathing anomalies, or
-            cross-correlating breathing with stress on the same day.
+        Use when: examining breathing patterns or comparing breathing
+            with stress on the same day.
         Don't use when: the user just wants a single-night summary --
             use ``sleep_summary`` (which includes respiration averages).
         """
@@ -387,11 +391,11 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         date: str,
         metrics: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Return multi-metric aligned intraday series for cross-correlation.
+        """Return independently sampled intraday series for one day.
 
         Returns: ``{date, series: {<name>: {grain_seconds, points,
-            truncated, samples: [{ts, value}]}}, units: {<name>: <str>}}``
-            with each metric independently capped at 500 points.
+            truncated, samples: [{ts, value}]}}, units, errors}``.
+            Each metric is capped at 500 points. Align by timestamp, not index.
         Args:
             date: ``YYYY-MM-DD`` in the user's local time zone.
             metrics: subset of ``[heart_rate, stress, body_battery,
@@ -412,9 +416,9 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
 
         Returns: ``{days: [YYYY-MM-DD], ctl, atl, tsb, units:
             'training_load'}``. CTL = chronic load (42d EWMA), ATL =
-            acute load (7d EWMA), TSB = form (CTL - ATL).
+            acute load (7d EWMA), TSB = previous day's CTL minus ATL.
         Args:
-            days: 7 .. 730 (default 180).
+            days: window in days (default 180; suggested 7 .. 730).
             end_date: ``YYYY-MM-DD`` anchor; None = today.
         Use when: "is my fitness increasing?", "am I overreaching?", or
             charting form/freshness curves.
@@ -432,9 +436,9 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         Returns: ``{weeks: [{week (Monday), by_sport, total_m, display}], units}``.
             by_sport contains meters; display uses the configured distance unit.
         Args:
-            weeks: 1 .. 104 (default 12). Weeks are Monday-anchored in
+            weeks: suggested 1 .. 104 (default 12). Weeks are Monday-anchored in
                 the user's local time zone.
-            end_date: ``YYYY-MM-DD`` anchor; None = current week.
+            end_date: inclusive ``YYYY-MM-DD`` cutoff; None = today.
         Use when: "how much did I run this month?", or stacked-bar
             volume comparisons.
         Don't use when: the user wants per-activity detail -- use
@@ -448,10 +452,11 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     def stress_trend(days: int = 90, end_date: str | None = None) -> dict[str, Any]:
         """Return daily mean stress + zone minutes over the last N days.
 
-        Returns: ``{days: [{date, mean_stress, zone_minutes: {rest,
-            low, medium, high}}], units: 'stress_score (0-100)'}``.
+        Returns: ``{start, end, rows: [{date, avg_stress, rest_minutes,
+            low_minutes, medium_minutes, high_minutes, samples}]}``.
+            Averages are on a 0-100 scale. Days without valid samples are omitted.
         Args:
-            days: 7 .. 365 (default 90).
+            days: suggested 7 .. 365 (default 90).
             end_date: ``YYYY-MM-DD`` anchor; None = today.
         Use when: "is my stress trending up?" or rolling-average
             comparisons across weeks/months.
@@ -491,8 +496,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             This tool returns evidence; the LLM produces the
             recommendation.
         Args:
-            days: 7 .. 30 (default 14). Window for "recent" activities
-                and intensity distribution.
+            days: recent activity window (default 14; suggested 7 .. 30).
             end_date: ``YYYY-MM-DD`` anchor; None = today.
         Use when: "what should I do tomorrow?", "what training should
             I do to build endurance?".
@@ -520,7 +524,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         evidence_days: int = 30,
         end_date: str | None = None,
     ) -> dict[str, Any]:
-        """Return a reviewed-required suggested training plan.
+        """Propose a training plan for review without creating workouts.
 
         Returns: ``{proposal_id, review_required, created_for, evidence,
             warnings, weeks, workouts, units, garmin_export}``.
@@ -579,7 +583,8 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             confirmed.
         Args:
             plan: Reviewed plan payload from ``propose_training_plan``.
-            create_local: If true, create a local JSON artifact.
+            create_local: If true, save local JSON when not in dry-run mode.
+                This happens before any upload and does not require confirm.
             push_to_garmin: If true, create/schedule supported Garmin
                 workouts from the reviewed plan.
             dry_run: If true, return planned operations without side
@@ -607,11 +612,11 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     def sleep_summary(days: int = 30, end_date: str | None = None) -> dict[str, Any]:
         """Return nightly sleep summaries over the last N days.
 
-        Returns: ``{nights: [{date, total_sleep_seconds, deep_seconds,
-            light_seconds, rem_seconds, awake_seconds, sleep_score,
-            avg_hrv_ms, avg_spo2_pct, avg_respiration_rpm}]}`` newest-first.
+        Returns: ``{count, nights: [...]}`` newest-first. Fields retain
+            their warehouse names and depend on the schema. Durations are
+            in seconds, HRV in ms, SpO2 in percent and resting HR in bpm.
         Args:
-            days: 1 .. 365 (default 30).
+            days: suggested 1 .. 365 (default 30).
             end_date: ``YYYY-MM-DD`` anchor; None = today.
         Use when: "how have I been sleeping?", or computing 7d/14d
             rolling averages.
@@ -634,10 +639,10 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             of recorded sleep end, never a midnight reading or average.
             Missing wake data is null with an explicit status.
         Args:
-            days: 7 .. 365 (default 30).
+            days: suggested 7 .. 365 (default 30).
             end_date: ``YYYY-MM-DD`` anchor; None = today.
-        Use when: "am I recovered?", "am I sick?", HRV-vs-baseline
-            warnings, or rolling RHR comparisons.
+        Use when: comparing recovery indicators, HRV and rolling RHR
+            against a baseline, not for medical diagnosis.
         Don't use when: drilling into one specific night -- use
             ``sleep_summary`` or ``garmin_query``.
         """
@@ -663,16 +668,14 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             moving_time_s, family, score}]}`` where lower score = closer.
         Args:
             activity_id: target activity to compare against.
-            distance_pct: 0.05 .. 0.50 (default 0.10) -- distance band
+            distance_pct: suggested 0.05 .. 0.50 (default 0.10) -- distance band
                 as a fraction of target.
-            elevation_pct: 0.05 .. 1.00 (default 0.25). Activities with
-                <50m elevation are considered "flat" and matched on the
-                flat threshold instead of percentage.
-            duration_pct: 0.05 .. 0.50 (default 0.15) -- moving time band.
-            max_results: 1 .. 50 (default 20).
+            elevation_pct: suggested 0.05 .. 1.00 (default 0.25).
+                If both gains are below 50 m, ignore the elevation delta.
+            duration_pct: suggested 0.05 .. 0.50 (default 0.15) -- moving time band.
+            max_results: suggested 1 .. 50 (default 20).
             match_on_family: True (default) restricts to the same sport
-                family (road_cycling, trail_running, etc.); False
-                falls back to bare ``sport`` match.
+                family; False removes the sport filter entirely.
         Use when: "find me similar past rides/runs", or before calling
             ``compare_activities`` to choose comparators.
         Don't use when: you want activities of a specific sport in a
@@ -691,12 +694,13 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
 
     @mcp.tool()
     def compare_activities(activity_ids: list[int]) -> dict[str, Any]:
-        """Return side-by-side summaries (+ weather context) for 2-5 activities.
+        """Return side-by-side summaries with optional weather context.
 
         Returns: ``{activities: [{id, units, display, weather, ...}], deltas}``
-            -- signed latest minus earliest, with explicit units.
+            -- signed latest minus earliest, with explicit units. Credit
+            Open-Meteo (https://open-meteo.com/) when showing its weather data.
         Args:
-            activity_ids: list of 2-5 activity ids (typically the target
+            activity_ids: suggested 2-5 activity ids (typically the target
                 + a few results from ``find_similar_activities``).
         Use when: "compare these rides side-by-side" -- including
             weather context (temperature, wind) for fair comparisons.
@@ -713,7 +717,8 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
         """Return NP / IF / TSS / peak intervals for one ride.
 
         Returns: ``{activity_id, normalized_power, intensity_factor, tss,
-            ftp_watts, peaks, units}``. Insufficient coverage yields null.
+            ftp_watts, work_kj, peaks, units}``. Missing FTP gives an error;
+            no samples gives a note. Insufficient coverage yields null metrics.
         Args:
             activity_id: cycling activity id with recorded power.
             ftp_watts: override FTP; None uses the current profile FTP if present.
@@ -738,7 +743,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
             units: 'W'}``. Null means no qualifying effort. ``watts[i]`` corresponds to
             ``durations_sec[i]``.
         Args:
-            days: 7 .. 365 (default 90).
+            days: suggested 7 .. 365 (default 90).
             durations_sec: list of durations in seconds; default
                 ``[5, 30, 60, 300, 1200, 3600]``.
             end_date: ``YYYY-MM-DD`` anchor; None = today.
@@ -758,7 +763,7 @@ def build_server(  # noqa: PLR0915 -- one-time wiring of all MCP tool wrappers
     # -- Records --------------------------------------------------------
     @mcp.tool()
     def list_personal_records(sport: str | None = None) -> dict[str, Any]:
-        """Return all-time bests from the ``personal_record`` table.
+        """Return personal records from the ``v_personal_record`` view.
 
         Returns: ``{records: [{sport, category, value, unit,
             activity_id, achieved_ts}]}`` -- one row per record,

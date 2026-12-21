@@ -1,3 +1,11 @@
+<#
+.SYNOPSIS
+  Create a verified, unencrypted ZIP of the local Garmin warehouse.
+.DESCRIPTION
+  -Dest is required. -DbOnly excludes the raw file tree. -KeepLast defaults
+  to 10. Leave -IncludeTokens off: it can include credentials for every
+  account in the token directory. Restore never installs those credentials.
+#>
 [CmdletBinding()]
 param(
   [Parameter(Mandatory=$true)][string]$Dest,

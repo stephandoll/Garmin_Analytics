@@ -1,0 +1,29 @@
+name: Bug report
+description: Report unexpected behavior using synthetic data only.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Use [private reporting](https://github.com/stephandoll/Garmin_Analytics/blob/main/SECURITY.md) for security or privacy concerns.
+        Do not attach logs, configs, account or activity IDs, health data, maps, screenshots of real data, tokens, databases or exports.
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python and SQLite versions, and project version or commit. Omit paths and machine names.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use the synthetic fixtures described in CONTRIBUTING.md or a minimal invented example.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+      description: Include only a short, sanitized error if helpful. Do not paste diagnostic output.
+    validations:
+      required: true

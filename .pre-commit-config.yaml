@@ -1,26 +1,28 @@
 # Run `pre-commit install` once after cloning so these run on git commit.
-# CI also runs ruff via .github/workflows/ci.yml so the same checks gate
-# pushes even if a contributor hasn't installed the hooks.
+# CI runs the privacy checks even if contributors haven't installed hooks.
 
 repos:
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.6.9
+  - repo: local
     hooks:
-      - id: ruff
-        args: ["--fix"]
-      - id: ruff-format
+      - id: check-ignored-files
+        name: Reject tracked files excluded by .gitignore
+        entry: python scripts/check_ignored_files.py
+        language: system
+        pass_filenames: false
+        always_run: true
 
   - repo: https://github.com/Yelp/detect-secrets
     rev: v1.5.0
     hooks:
       - id: detect-secrets
-        args: ["--baseline", ".secrets.baseline"]
-        exclude: |
-          (?x)^(
-              .*\.example|
-              .*\.lock|
-              \.secrets\.baseline
-          )$
+        args: ["--no-verify"]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.15
+    hooks:
+      - id: ruff-check
+        args: ["--fix"]
+      - id: ruff-format
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
@@ -29,7 +31,7 @@ repos:
       - id: check-yaml
       - id: check-toml
       - id: check-added-large-files
-        args: ["--maxkb=512"]   # blocks accidental garmin_sample.db growth
+        args: ["--maxkb=512"]
       - id: end-of-file-fixer
       - id: trailing-whitespace
         exclude: \.md$

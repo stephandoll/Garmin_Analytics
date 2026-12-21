@@ -35,7 +35,7 @@ def cycling_power_summary(
     Use when the user asks about NP, TSS, IF, or "how hard was that
     ride". Pulls the power series from ``activity_ts_metric`` and the
     user's FTP from ``user_profile`` (override via ``ftp_watts``).
-    Returns zeros when the activity has no power data.
+    Returns a note when no power samples are available.
     """
     ftp = ftp_watts or _user_ftp(conn)
     if not ftp:

@@ -1,7 +1,8 @@
 #requires -Version 5.1
+
 <#
 .SYNOPSIS
-    Wrapper for `python -m garmin_mcp.configgen` that activates the venv first.
+    Preview or register MCP configs with the project venv interpreter.
 
 .DESCRIPTION
     Generates MCP client configs with this device's absolute paths and
@@ -14,7 +15,7 @@
 
 .PARAMETER Write
     Write the merged config to disk. Without -Write, the merged config
-    is printed to stdout so you can review it first.
+    is printed to stdout. Keep previews private; other servers may have secrets.
 
 .PARAMETER Name
     Server entry name. Default: garmin-analytics.

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import re
 from datetime import date, datetime
+from pathlib import Path
 
 import pytest
 from fastmcp import Client
@@ -468,6 +471,38 @@ def test_build_server_registers_tools(sample_conn):
     }
     missing = expected - names
     assert not missing, f"missing tools: {missing}"
+
+
+def test_catalog_matches_registered_tool_inputs(sample_conn):
+    server = server_mod.build_server(connection_factory=lambda: sample_conn)
+    schemas = {tool.name: tool.inputSchema for tool in _list_tools(server)}
+    catalog = Path(__file__).resolve().parents[1] / "docs" / "mcp-tools.md"
+    headings = re.findall(r"^### `(\w+)\((.*)\)`$", catalog.read_text(encoding="utf-8"), re.M)
+    assert sorted(name for name, _ in headings) == sorted(schemas)
+
+    differences = []
+    for name, parameters in headings:
+        signature = ast.parse(f"def {name}({parameters}): pass").body[0]
+        assert isinstance(signature, ast.FunctionDef)
+        args = signature.args
+        names = [arg.arg for arg in args.args]
+        required = len(names) - len(args.defaults)
+        defaults = {
+            key: ast.literal_eval(value)
+            for key, value in zip(names[required:], args.defaults, strict=True)
+        }
+        schema = schemas[name]
+        properties = schema.get("properties", {})
+        expected = {k: v["default"] for k, v in properties.items() if "default" in v}
+        if sorted(names) != sorted(properties):
+            differences.append(f"{name}: parameters should be {list(properties)}")
+        if sorted(names[:required]) != sorted(schema.get("required", [])):
+            differences.append(
+                f"{name}: required parameters should be {schema.get('required', [])}"
+            )
+        if defaults != expected:
+            differences.append(f"{name}: defaults should be {expected}")
+    assert not differences, "\n".join(differences)
 
 
 def test_build_server_call_tool_roundtrip_ping(sample_conn):

@@ -3,8 +3,8 @@
   Incremental daily sync of Garmin Connect data to the local warehouse.
 
 .DESCRIPTION
-  Runs `garmin extract` for the most recent days, then backfills weather
-  for any new activities. Writes a structured run-summary to the log
+  Runs `garmin_analytics.extract` for recent days, then attempts optional
+  calendar sync and weather backfill. Writes a structured summary to the log
   and updates <data_dir>/last_sync.json so the dashboard banner and
   doctor script know when we last touched the warehouse.
 
@@ -20,11 +20,12 @@
   at the default.
 
 .PARAMETER SkipWeather
-  Skip the post-extract weather backfill step. Useful when offline.
+  Skip sending rounded activity starts and UTC dates to Open-Meteo.
+  For a persistent opt-out, set enabled = false under [weather] in the TOML.
 
 .PARAMETER SkipTrainingPlan
-  Skip Garmin Connect training plan/calendar pull. Useful when offline or
-  when Garmin Connect auth is unavailable.
+  Skip the Garmin Connect training plan/calendar pull. The main download
+  still requires a Garmin login.
 
 .PARAMETER SkipRetention
   Skip applying the configured retention policy (downsample + prune of old

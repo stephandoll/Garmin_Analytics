@@ -6,8 +6,8 @@ same heart rate as a 12°C ride. To let analytics adjust for that, we
 backfill the **start-point weather** for every outdoor activity from
 the free, no-key Open-Meteo Historical Forecast API.
 
-Privacy: only the rounded latitude/longitude of the activity's
-**start** is ever sent externally. The full GPS trace stays local.
+Backfill sends the start latitude and longitude rounded to two decimal
+places and the UTC date to Open-Meteo. It does not send route traces.
 
 Module surface
 --------------
@@ -19,9 +19,7 @@ Module surface
   (treadmill/indoor cycling) are skipped by family.
 * ``WeatherFetcher`` — protocol so tests can inject a fake fetcher
   without hitting the network.
-* ``OpenMeteoFetcher`` — concrete client (uses ``httpx`` when the
-  optional ``weather`` extra is installed; falls back to ``urllib`` so
-  the module still imports without httpx).
+* ``OpenMeteoFetcher`` — concrete client using ``urllib``.
 
 The ``scripts/weather-backfill.ps1`` and ``scripts/sync.ps1`` wrappers
 both call into ``backfill_weather`` via ``python -m
@@ -352,7 +350,13 @@ def backfill_weather(
 
 
 def _main(argv: Iterable[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="garmin_analytics.weather")
+    parser = argparse.ArgumentParser(
+        prog="garmin_analytics.weather",
+        description=(
+            "Backfill weather from https://open-meteo.com/ using outdoor activity start "
+            "coordinates rounded to two decimals and UTC dates. Disable with [weather] enabled=false."
+        ),
+    )
     parser.add_argument(
         "--since-days",
         type=int,

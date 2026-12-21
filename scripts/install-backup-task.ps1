@@ -1,3 +1,11 @@
+<#
+.SYNOPSIS
+  Schedule private backups to -Dest or refresh an existing task's action.
+.DESCRIPTION
+  New tasks default to weekly on Sunday. Monthly repeats every 30 days.
+  For existing tasks, supply the desired destination, retention and flags
+  again. Existing triggers are preserved. Leave -IncludeTokens off.
+#>
 [CmdletBinding()]
 param(
   [string]$TaskName = "Garmin Analytics Weekly Backup",
@@ -37,7 +45,7 @@ switch ($Schedule) {
   "Daily"   { $trigger = New-ScheduledTaskTrigger -Daily -At $Time }
   "Weekly"  { $trigger = New-ScheduledTaskTrigger -Weekly -At $Time -DaysOfWeek $DayOfWeek }
   "Monthly" {
-    # Run on the 1st of every month.
+    # Task Scheduler repeats this trigger every 30 days, not by calendar month.
     $trigger = New-ScheduledTaskTrigger -Once -At $Time `
       -RepetitionInterval (New-TimeSpan -Days 30) `
       -RepetitionDuration ([TimeSpan]::MaxValue)

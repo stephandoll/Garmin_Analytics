@@ -1,9 +1,7 @@
 """Meta / housekeeping MCP tools (ping, version, zones, last-sync status).
 
-These are the cheap, no-DB-side-effect tools that ``scripts/doctor.ps1``
-calls to verify the server is responsive, and that the LLM can use to
-ground its other queries with context like "when was the warehouse last
-synced" or "what HR zones are in effect".
+Doctor uses the ping tool to verify the server is responsive. Only the
+zones tool needs a warehouse connection.
 """
 
 from __future__ import annotations
@@ -38,7 +36,7 @@ def garmin_ping(*, config: Config | None = None) -> dict[str, Any]:
 
 
 def garmin_version() -> dict[str, Any]:
-    """Return server, schema, and ``garmin-health-data`` version info.
+    """Return installed distribution versions, not the warehouse schema.
 
     Use when debugging tool/version mismatches.
     """

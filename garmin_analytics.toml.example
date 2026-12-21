@@ -2,7 +2,7 @@
 #
 # Copy to `garmin_analytics.toml` (git-ignored) and edit. Read by every
 # component (sync, dashboard, MCP server, backup, bootstrap, doctor).
-# Keep a separate copy for migration; the warehouse ZIP contains data only.
+# Keep a separate private copy for migration; the ZIP excludes this config.
 
 [user]
 # IANA timezone for reporting. Bootstrap detects it when creating a new config.
@@ -20,6 +20,7 @@ pace = "min/mi"  # "min/mi" | "min/km"
 
 [paths]
 # All paths may be absolute or relative to the repo root.
+# For extraction, garmin_files must be beside the database.
 db_path = "./garmin_data.db"
 raw_files_dir = "./garmin_files"
 backup_dest = "~/Backups/Garmin"  # change to your preferred destination
@@ -38,9 +39,12 @@ retention_downsample_grain = "60s"
 retention_prune_older_than = "12m"
 
 [weather]
+# Sends activity start coordinates rounded to two decimals and the UTC date
+# to Open-Meteo. Set enabled = false before first sync to disable backfill.
+# A manual stage forecast is a separate request, even when backfill is off.
 enabled = true
 provider = "open-meteo"
-backfill_on_sync = true
+backfill_on_sync = true  # POSIX sync only; on Windows use -SkipWeather per run
 
 [dashboard]
 default_rolling_window_samples = 5
@@ -67,7 +71,7 @@ day1_load_spike_ratio = 1.4
 low_sleep_score = 65.0
 high_stress = 55.0
 low_body_battery = 25.0
-# Folder for the "Write combined GPX to disk" button on the Event Readiness page.
+# Destination for GPX files saved from Planning > Stages & forecast.
 gpx_output_dir = "./exports/courses"
 
 [mcp]
@@ -76,6 +80,7 @@ max_points_per_series = 500
 query_timeout_sec = 30
 
 [training_plans]
+# With user_id set, plans, receipts and the calendar cache use its subfolder.
 output_dir = "./training_plans"
 garmin_push_enabled = false
 default_dry_run = true
@@ -83,13 +88,15 @@ calendar_sync_enabled = true
 event_sync_enabled = true
 calendar_months_back = 1
 calendar_months_ahead = 6
-# Opt in to sending precise sampled course coordinates to the Overpass service.
+# Opt in to sending precise sampled coordinates to Overpass during calendar sync.
+# Manual garmin-course-surface-backfill can contact Overpass even in dry-run mode.
 course_surface_osm_enabled = false
 course_surface_osm_endpoint = "https://overpass-api.de/api/interpreter"
 course_surface_osm_radius_m = 30
 course_surface_osm_timeout_sec = 30
 
 [backup]
+# POSIX backup and timer defaults. Windows task settings are installer arguments.
 keep_last = 10
-include_tokens = false  # keep tokens OUT of backups (recommended)
+include_tokens = false  # CLI token inclusion requires an explicit flag, not this setting
 schedule = "weekly"  # "daily" | "weekly" | "monthly"

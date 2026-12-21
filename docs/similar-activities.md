@@ -13,8 +13,8 @@ of any training analyzer -- and the easiest one to get wrong.
 Bad matching destroys the insight. A 30-minute indoor recovery spin
 will look very fast at very low HR; a 4-hour gravel ride will look
 slow at high HR. If you pool them into "Cycling" they cancel out and
-your "trend" is just noise. The matcher has to filter aggressively
-*and* loosen gracefully when no matches survive.
+your "trend" is just noise. The matcher uses explicit bands; it never
+widens them unless the caller chooses different tolerances.
 
 ## Definition
 
@@ -36,8 +36,9 @@ score = 0.45 * distance_delta_pct
       + 0.25 * elevation_delta_pct
 ```
 
-Lower is better. The matcher returns up to `max_results=20` candidates
-sorted ascending by score.
+Lower is better. The Python and MCP defaults return up to 20 candidates
+sorted ascending by score. The dashboard defaults to 10. Matching does
+not impose a date cutoff: a match can be newer than the target.
 
 ## Sport families
 
@@ -108,10 +109,8 @@ results = find_similar_activities(
 )
 ```
 
-This compares across sport families, which is almost always wrong
-(road vs trail running by distance alone, indoor vs outdoor cycling by
-duration alone). Use it for explicit cross-discipline questions like
-"all my 90-minute sessions regardless of sport".
+This removes the sport restriction entirely, not just the sub-sport
+restriction. Distance, duration and elevation bands still apply.
 
 ## Flat-activity special case
 
@@ -137,28 +136,25 @@ the weather-adjusted overlay when data is available.
 ## Behavior when no matches survive
 
 * If the target activity doesn't exist, returns `[]`.
-* If the target has zero distance or zero moving time (data error),
-  returns `[]` (no meaningful comparison possible).
+* Missing or zero moving time falls back to elapsed duration. A target
+  with nonpositive distance or no positive time after fallback returns `[]`.
 * If candidates exist but none pass the bands, returns `[]`. The
   caller (dashboard / MCP tool) is expected to suggest loosening the
   tolerance -- the matcher does not silently widen bands.
 
 ## Performance
 
-The matcher loads candidates from `activity` with a single query, then
-scores in Python. With `activity(sport, start_ts)` and `activity(start_ts)`
-indexes (applied by `db_analytics_indexes.sql` on first DB open), the
-candidate query is fast even for warehouses with tens of thousands of
-rows.
-
-If you ever have > 100k activities, push the family + bands filter
-into SQL.
+The matcher reads the target and all other candidates from the
+`v_activity` compatibility view, filters by family, scores and sorts in
+Python, then applies `max_results`. Lowering the result limit does not
+reduce the number of candidates read.
 
 ## MCP surface
 
-* `find_similar_activities(activity_id, tolerance=...)` -- the same
-  algorithm, exposed as an MCP tool. The LLM passes a target
-  `activity_id` and (optionally) custom tolerances.
-* `compare_activities(ids=[...])` -- takes the IDs the matcher returned
-  and produces a side-by-side metrics + deltas report including
-  weather. See [mcp-tools.md](mcp-tools.md).
+* `find_similar_activities(activity_id=1, distance_pct=0.10, elevation_pct=0.25, duration_pct=0.15)`
+  takes individual fractions, not the Python `Tolerance` object. Its
+  result includes `matches` and `count`, even if no match survives.
+* `compare_activities(activity_ids=[1, 2])` includes available weather and
+  signed deltas (latest minus earliest). When displaying its weather
+  readings, credit [Open-Meteo](https://open-meteo.com/). See the
+  [MCP catalog](mcp-tools.md#similarity--comparison).

@@ -82,4 +82,3 @@ CREATE INDEX IF NOT EXISTS idx_sleep_calendar_date
 
 CREATE INDEX IF NOT EXISTS idx_training_readiness_user_timestamp
     ON training_readiness(user_id, timestamp);
-

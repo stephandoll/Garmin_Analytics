@@ -5,7 +5,6 @@ embed them with ``st.plotly_chart(fig, width='stretch')``.
 
 Conventions:
 
-* All series with > 500 points use ``Scattergl`` (per plan.md).
 * Shared styling is applied by ``layout.render_chart``.
 * Charts return EMPTY figures (with an annotation) when data is missing
   so pages can render unconditionally without try/except.
@@ -34,6 +33,7 @@ __all__ = [
     "event_demand_chart",
     "event_effort_chart",
     "fitness_projection_chart",
+    "has_weather_observations",
     "heat_acclimation_chart",
     "hr_distribution_chart",
     "hr_drift_chart",
@@ -222,6 +222,13 @@ def weekly_volume_chart(
     return fig
 
 
+def has_weather_observations(frame: pd.DataFrame) -> bool:
+    return any(
+        col in frame and frame[col].notna().any()
+        for col in ("weather_temp_c", "weather_wind_ms", "weather_humidity_pct")
+    )
+
+
 def adjusted_speed_pace_trend_chart(
     performance: pd.DataFrame,
     *,
@@ -237,10 +244,7 @@ def adjusted_speed_pace_trend_chart(
 
     running = "run" in sport.lower()
     frame = performance.copy()
-    has_weather = any(
-        col in frame and frame[col].notna().any()
-        for col in ("weather_temp_c", "weather_wind_ms", "weather_humidity_pct")
-    )
+    has_weather = has_weather_observations(frame)
     if running:
         frame["raw_y"] = frame["speed_mps"].map(
             lambda value: seconds_per_distance(float(value), pace_unit) / 60.0

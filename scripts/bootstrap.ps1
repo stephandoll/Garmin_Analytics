@@ -5,19 +5,20 @@
 .DESCRIPTION
   Bootstraps a new install on Windows from a fresh ``git clone``:
 
-  1. Verifies Python 3.11+ and SQLite >= 3.35.
+  1. Verifies Python 3.11+.
   2. Creates ``.venv\`` if missing and installs ``garmin-analytics[all]``
      in editable mode.
   3. Hands off to ``python -m garmin_analytics.bootstrap`` (the
-     pure-Python wizard) which handles config creation, optional
-     backup restore, initial sync, MCP client registration, scheduled
-     tasks, and the final doctor verification.
+     Python wizard) for the SQLite check, config creation, optional
+     restore, initial sync, MCP registration, scheduling and diagnostics.
 
-  The script is idempotent: re-run it anytime to pick up missing
-  steps or to add a new MCP client.
+  This wizard does not sign in on Windows. On a fresh install, use
+  -InitialMode skip, review the TOML, then run .\.venv\Scripts\garmin.exe auth.
+  Normal sync sends rounded coordinates and activity dates to Open-Meteo
+  unless weather backfill is disabled.
 
 .PARAMETER NonInteractive
-  Accept every default and don't prompt. Useful for headless reinstalls.
+  Skip wizard prompts. This does not disable downloads or client writes.
 
 .PARAMETER RestoreFrom
   Path to a backup ZIP. When given, the warehouse is restored before
@@ -42,13 +43,13 @@
   Destination folder for the scheduled backup task.
 
 .EXAMPLE
-  .\scripts\bootstrap.ps1
+  .\scripts\bootstrap.ps1 -NonInteractive -InitialMode skip -Clients copilot
 
 .EXAMPLE
   .\scripts\bootstrap.ps1 -NonInteractive -InitialMode quick30 -RegisterSync
 
 .EXAMPLE
-  .\scripts\bootstrap.ps1 -RestoreFrom "D:\Backups\Garmin\garmin_backup_2025-01-15_030500.zip"
+  .\scripts\bootstrap.ps1 -RestoreFrom "D:\Backups\Garmin\garmin_backup_20250115_030500.zip"
 #>
 
 [CmdletBinding()]

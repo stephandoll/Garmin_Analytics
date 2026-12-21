@@ -1,7 +1,7 @@
 """Sync-health banner shown at the top of every page.
 
 Reads ``<data_dir>/last_sync.json`` via :func:`read_last_sync_status`
-and renders a colored Streamlit banner per plan.md:
+and renders a Streamlit status banner:
 
 * green  -- synced <= 24h ago
 * amber  -- synced 24h-7d ago

@@ -199,7 +199,9 @@ def _surface(event_summary: dict[str, Any], event_source: str) -> None:
         surface_cols[2].metric("Surface effort factor", "—" if factor is None else f"{factor:.2f}x")
         st.caption(
             "Estimated hours and load apply a conservative surface adjustment: "
-            "a fully unpaved course is modeled as 25% slower than recent average pace."
+            "a fully unpaved course is modeled as 25% slower than recent average pace. "
+            "Optional surface estimates use data from "
+            "[OpenStreetMap contributors](https://www.openstreetmap.org/copyright)."
         )
     elif event_source == "garmin_connect":
         st.caption(
@@ -360,8 +362,10 @@ def _forecast(event_days: pd.DataFrame) -> None:
         )
     else:
         st.caption(
-            "Forecast refresh sends rounded stage/course coordinates to Open-Meteo. "
-            "Exact full-resolution route traces are not sent. Stages within ~16 days use "
+            "Refresh sends dates and stage coordinates rounded to three decimals to "
+            "[Open-Meteo](https://open-meteo.com/) "
+            "([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), even when "
+            "activity weather backfill is off. Stages within ~16 days use "
             "the live forecast; dates further out show typical conditions (climatology) "
             "averaged from recent years."
         )

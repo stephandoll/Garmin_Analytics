@@ -11,14 +11,12 @@ CLIs: [`scripts/backup.ps1`](../scripts/backup.ps1) and
 
 ## Why backup matters
 
-Garmin Connect is *not* a backup. Garmin themselves recommend you keep
-local copies of historical data -- accounts can be locked, devices can
-desync, and Garmin's own data retention has changed over the years
-(e.g., HRV history depth). A local backup is your safety net against:
+Garmin Connect is *not* a backup of your warehouse. Keep a private copy
+of the database and raw files in case of:
 
 * a corrupted `garmin_data.db` (rare; SQLite is robust, but power loss
   during a write can do damage),
-* an aggressive `garmin prune --before <date>` that you regret,
+* an overly aggressive retention policy,
 * a stolen / lost laptop,
 * a migration to a new machine.
 
@@ -29,7 +27,7 @@ desync, and Garmin's own data retention has changed over the years
 | Item | Why |
 | --- | --- |
 | `garmin_data.db` | Canonical normalized data |
-| `garmin_files/` (raw FIT/TCX/JSON and lifecycle data, excluding locks) | Original data for offline reprocessing |
+| `garmin_files/` (regular files throughout the tree, excluding symlinks, `.lock` and `.sync.lock`) | Original data for offline reprocessing |
 | `BACKUP_MANIFEST.json` | Versions, row counts per table, file count + total bytes, SHA-256 of `garmin_data.db`, timestamp, hostname |
 
 **Excluded by default:**
@@ -38,14 +36,20 @@ desync, and Garmin's own data retention has changed over the years
 | --- | --- |
 | `~/.garminconnect/<id>/garmin_tokens.json` | OAuth tokens are sensitive. Re-run `garmin auth` on the restore machine. |
 | `garmin_analytics.toml` and MCP configs | Copy the TOML separately and regenerate client paths on the new device. |
-| `.venv/`, `__pycache__/`, `logs/` | Reproducible from `pyproject.toml`. |
+| `.venv/`, `__pycache__/`, `logs/`, `training_plans/`, `exports/` | Recreate the environment; preserve any needed reports, plans and workout receipts separately. |
+
+These exclusions assume the standard layout. **Do not store unrelated
+files or credentials inside `garmin_files/`.** Backups are compressed,
+not encrypted by the backup tool.
 
 ## How the backup is created safely
 
 1. **Online SQLite snapshot.** Uses
    [`sqlite3.Connection.backup()`](https://docs.python.org/3/library/sqlite3.html#sqlite3.Connection.backup)
    to snapshot `garmin_data.db` to a temp file without holding write
-   locks. Safe to run concurrently with `garmin extract`.
+   locks. This snapshots SQLite, not the raw file tree. A full POSIX
+   backup waits for the shared sync lock; avoid concurrent raw-file
+   changes, especially on Windows.
 2. **Local staging.** Build a compressed ZIP with the manifest, snapshot
    and optional raw files. Allow temporary space for the snapshot and ZIP.
 3. **Verification.** Check member CRCs and stream the database SHA-256
@@ -71,9 +75,9 @@ Common flags:
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `-Dest <path>` | required | Any folder. OneDrive / Dropbox / external USB / network share all work. |
-| `-DbOnly` | off | Skip `garmin_files/storage/` for fast nightly backups (DB is the irreplaceable bit; raw FIT files are reproducible from Garmin Connect). |
-| `-KeepLast <n>` | 10 | Number of older backups to retain in `Dest`. Older ones are deleted. |
-| `-IncludeTokens` | off | Bundle `garmin_tokens.json`. Only do this for backups stored in fully-encrypted destinations. |
+| `-DbOnly` | off | Skip the entire raw tree. Do not assume older raw files can be downloaded again. |
+| `-KeepLast <n>` | 10 | Retain the newest N archives, including this one, subject to full-backup protection. |
+| `-IncludeTokens` | off | Can bundle all files under `~/.garminconnect/`, across accounts. Leave off. |
 
 POSIX:
 
@@ -96,7 +100,7 @@ Linux (use `--destination` for a different, empty directory):
 Windows:
 
 ```powershell
-.\scripts\restore.ps1 -ZipPath "D:\Backups\Garmin\garmin_backup_2025-12-01_080000.zip" -Destination .
+.\scripts\restore.ps1 -ZipPath "D:\Backups\Garmin\garmin_backup_20251201_080000.zip"
 ```
 
 Behavior:
@@ -109,11 +113,12 @@ Behavior:
   Sign in again on the new machine. The live database and raw files
   are restored, not the manifest.
 
-You can also use `restore.ps1` to inspect a backup without restoring
-by passing a scratch destination:
+Use an exact archive path. The default destination is the configured
+database directory. To inspect a backup, restore it to a **new private
+scratch directory** instead. This writes a copy of the data:
 
 ```powershell
-.\scripts\restore.ps1 -ZipPath ... -Destination "C:\temp\garmin-inspect"
+.\scripts\restore.ps1 -ZipPath "D:\Backups\Garmin\garmin_backup_20251201_080000.zip" -Destination "$HOME\garmin-inspect"
 ```
 
 ## Scheduled backups
@@ -125,7 +130,9 @@ Linux: see [systemd user timers](new-device-setup.md#linux-systemd-user-timers).
 ```
 
 Registers a Windows Scheduled Task that runs `backup.ps1` with your
-chosen destination on a Daily / Weekly / Monthly schedule. The task
+chosen destination. Windows `Daily` and `Weekly` use calendar triggers;
+`Monthly` repeats every 30 days, not on the first of each month.
+Linux systemd's `monthly` uses the first of the month. The Windows task
 captures the destination at install time so it's stable across
 reboots. The installer resolves an existing PowerShell executable and
 sets the repository as the task's working directory. Running it again
@@ -143,17 +150,16 @@ To remove it: Task Scheduler -> "Garmin Analytics Weekly Backup" -> Delete.
 
 | Destination | Verdict |
 | --- | --- |
-| OneDrive / iCloud / Dropbox encrypted folder | **Good** -- offsite, encrypted at rest. |
+| Cloud-synced folder | Use end-to-end encryption. Provider encryption at rest alone is not the same. |
 | BitLocker external USB drive | **Good** -- offline, encrypted. |
 | Plain external USB | OK if physically secure. |
 | Plain folder in cloud sync that isn't encrypted | **Bad** -- backups contain GPS routes, HR, body composition, cycle data. |
 | Network share without auth | **Bad** -- same reason. |
 | Git repo | **No** -- backups are large binary blobs and contain personal data. |
 
-The default exclusion of OAuth tokens (`--include-tokens=false`) is
-deliberate. Even with encrypted destinations, tokens are the most
-sensitive item in the bundle; restoring on a new machine should always
-re-run `garmin auth` rather than reuse tokens that have travelled.
+Omit `--include-tokens` / `-IncludeTokens` to exclude OAuth tokens.
+The CLI uses a switch, not a boolean argument or the TOML value.
+Sign in again on a new machine; restore ignores any bundled credentials.
 
 ## Backup contents and privacy
 
@@ -165,8 +171,8 @@ Backups contain potentially sensitive personal data:
 * HRV, RHR, sleep stages, stress
 * Performance metrics that may be tied to identifiable race results
 
-The README and bootstrap wizard both call this out. The user picks
-the destination -- the tool does not.
+The manifest also contains the source hostname. Check `paths.backup_dest`
+before using the POSIX default and never attach an archive to a bug report.
 
 ## Restoring on a new device
 
@@ -188,18 +194,19 @@ fails to write cleanly:
   has the detailed error.
 * The next scheduled run will produce a fresh attempt.
 
-To validate an old backup at any time:
+To check ZIP member CRCs, use the exact archive filename:
 
 ```powershell
 python -c "import zipfile, sys; print(zipfile.ZipFile(sys.argv[1]).testzip() or 'OK')" `
-  "D:\Backups\Garmin\garmin_backup_*.zip"
+  "D:\Backups\Garmin\garmin_backup_20251201_080000.zip"
 ```
 
-A `testzip()` result of `None` means every member's CRC checks out.
+`OK` means every member's CRC checks out. This does not check the
+manifest or SQLite contents. Restore to a scratch directory for that.
 
 ## What backups can NOT recover
 
-* **OAuth tokens** -- by design (`--include-tokens=false` default).
+* **OAuth tokens** -- restore never installs them, even if bundled.
   Re-run `garmin auth`.
 * **Activities not yet synced from your devices** -- the backup is a
   snapshot of `garmin_data.db`, which only has what's been pulled from
@@ -207,10 +214,3 @@ A `testzip()` result of `None` means every member's CRC checks out.
 * **Phantom data Garmin retroactively changed** -- if Garmin recomputes
   your VO2max or training status, only the latest sync sees it. Your
   backup preserves whatever the value was at backup time.
-
-## Future / Phase 2
-
-* Cloud-sync-aware backup (suppress when already mid-sync).
-* Differential backups for huge raw-file archives.
-* `restore-into-test-db.ps1` to mount a backup as `garmin_data_test.db`
-  for what-if queries without touching the live DB.

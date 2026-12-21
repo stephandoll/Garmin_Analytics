@@ -1,4 +1,4 @@
-"""MCP tool packages — one module per logical group of read-only tools."""
+"""MCP tool packages for read-only analytics and gated plan creation."""
 
 from garmin_mcp.tools import (
     activity_tools,

@@ -1,9 +1,7 @@
 """Cached, read-only data accessors shared by every Streamlit page.
 
 All DB-backed helpers in here use :func:`streamlit.cache_data` keyed on
-``(db_mtime, params)`` so cached results invalidate the moment
-``garmin extract`` updates the warehouse — per the dashboard caching
-convention in plan.md.
+``(db_mtime, params)`` so reruns can pick up warehouse and WAL changes.
 
 Helpers return plain Python primitives (dicts / lists / pandas
 DataFrames) rather than ``sqlite3.Row`` so they stay pickle-safe for the

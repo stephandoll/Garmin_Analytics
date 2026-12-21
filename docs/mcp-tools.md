@@ -1,18 +1,17 @@
 # Garmin Analytics MCP Tool Catalog
 
-This is the source-of-truth catalog for every MCP tool exposed by
-`garmin-mcp`. The docstrings in `src/garmin_mcp/server.py` mirror this
-content; the docs here add **example prompts** and **example
-responses** so a contributor (or a code-review LLM) can verify tool
-behavior end-to-end.
+`garmin-mcp` exposes the following tools over stdio. The signature headings
+are checked against FastMCP's registered inputs. Examples use synthetic
+data and may omit fields. Results can contain sensitive health data,
+locations and paths. Only connect trusted clients; a client can forward
+results to a remote model.
 
 > Analytics tools are **read-only**. The SQLite analytics connection is
 > opened with `mode=ro` + `PRAGMA query_only=ON`, and a defense-in-depth
 > SELECT-only allow-list rejects writes / DDL / `PRAGMA` /
 > multi-statements at the safety layer (`src/garmin_mcp/safety.py`).
-> Training-plan creation is the explicit exception: proposal is
-> read-only, while creation/Garmin push-back is dry-run-first, disabled
-> by default, and requires per-call confirmation for live Garmin writes.
+> A plan proposal is read-only. Creation can write a local JSON file.
+> Garmin uploads are off by default and require per-call confirmation.
 
 ## Conventions
 
@@ -58,47 +57,51 @@ Liveness probe.
 - **Example prompt:** "ping the garmin server"
 - **Example response:**
   ```json
-  {"ok": true, "ts": "2026-06-01T08:14:22Z"}
+  {"ok": true, "ts": "2026-06-01T08:14:22-07:00"}
   ```
 
 ### `garmin_version()`
 
-Version stamps for debugging cross-machine drift.
+Package versions for troubleshooting. Missing distribution metadata can
+produce null values; `python` is not a reliable interpreter version.
+Use `python --version` for that.
 
 - **Example prompt:** "what version of the garmin tooling is running?"
 - **Example response:**
   ```json
-  {"server": "0.1.0", "schema": "1", "garmin_health_data": "0.9.4"}
+  {"garmin_analytics": "0.1.0", "garmin_health_data": "2.11.2", "fastmcp": "2.14.7", "python": null}
   ```
 
 ### `get_current_zones()`
 
-HR + power zones and the FTP / max HR / LTHR they were derived from.
+Current profile values and derived zones. HR zones need both max HR and
+LTHR; power zones need FTP. Unavailable zones are null.
 
 - **Example prompt:** "what are my current heart-rate and power zones?"
-- **Example response:**
+- **Example response (excerpt):**
   ```json
   {
     "hr_zones": [
-      {"zone": 1, "lower_bpm": 95, "upper_bpm": 132},
-      {"zone": 2, "lower_bpm": 133, "upper_bpm": 152}
+      {"zone": 2, "name": "Z2 Endurance", "low_bpm": 145, "high_bpm": 151}
     ],
-    "power_zones": [{"zone": 1, "lower_w": 0, "upper_w": 140}],
-    "ftp_watts": 280,
-    "max_hr_bpm": 188,
-    "lthr_bpm": 168,
-    "effective_date": "2026-04-01"
+    "ftp_watts": 250,
+    "max_hr": 190,
+    "lthr": 170,
+    "effective_from": "user_profile (current)"
   }
   ```
 
 ### `last_sync_status()`
 
-Lets the LLM warn the user when the warehouse may be stale.
+Reads `last_sync.json` beside the database. A missing or unreadable
+status returns `{"present": false, "status": "missing", "ts": null}`.
+A recent successful extraction need not mean optional enrichment succeeded.
 
 - **Example prompt:** "is my data up to date?"
 - **Example response:**
   ```json
-  {"ts": "2026-06-01T05:30:00Z", "status": "ok",
+  {"present": true, "ts": "2026-05-31T22:30:00-07:00",
+   "ts_utc": "2026-06-01T05:30:00+00:00", "status": "ok",
    "duration_sec": 42.1, "latest_date": "2026-05-31", "err": null}
   ```
 
@@ -108,33 +111,31 @@ Lets the LLM warn the user when the warehouse may be stale.
 
 ### `garmin_schema()`
 
-Lists every table with row count + columns. Call once per session, then
-keep in mind when composing queries.
+Lists non-internal tables (not views), their columns and row counts.
+Check this before assuming a specific upstream schema.
 
 - **Example prompt:** "list the warehouse tables"
 - **Example response (truncated):**
   ```json
-  {"tables": [
-    {"name": "activity", "row_count": 1284,
-     "columns": [{"name": "id", "type": "INTEGER"}, {"name": "sport", "type": "TEXT"}]},
-    {"name": "heart_rate", "row_count": 1_876_032, "columns": [...]}
+  {"table_count": 12, "tables": [
+    {"name": "activity", "row_count": 5,
+     "columns": [{"name": "id", "type": "INTEGER", "notnull": false, "pk": true}]}
   ]}
   ```
 
-### `garmin_query(sql, params, max_rows=10000)`
+### `garmin_query(sql, params=None, max_rows=10000)`
 
 Single-statement SELECT / WITH only. Multi-statements, writes, DDL,
-`PRAGMA`, and `ATTACH` are rejected at the safety layer. 30 s
-query-timeout watchdog interrupts runaway queries.
+`PRAGMA`, and `ATTACH` are rejected at the safety layer. Pass positional
+bind values as a list. The wrapper caps rows and time; see the safety
+reference below. The response does not echo SQL or parameters.
 
-- **Example prompt:** "show me the avg HR per month over the last year"
+- **Example prompt:** "count my activities by sport"
 - **Example response:**
   ```json
-  {"columns": ["month", "avg_hr"],
-   "rows": [["2025-06", 134.2], ["2025-07", 135.0]],
-   "row_count": 12, "truncated": false,
-   "sql": "SELECT strftime('%Y-%m', ts) AS month, AVG(value) AS avg_hr FROM heart_rate GROUP BY month",
-   "params_used": []}
+  {"columns": ["sport", "count"],
+   "rows": [{"sport": "cycling", "count": 3}, {"sport": "running", "count": 2}],
+   "row_count": 2, "truncated": false, "max_rows": 10000}
   ```
 
 ---
@@ -143,17 +144,18 @@ query-timeout watchdog interrupts runaway queries.
 
 ### `recent_activities(sport=None, n=20)`
 
-Newest-first activity summaries.
+Newest-first activity summaries, with `n` clamped to 1-200. `sport` is
+a case-insensitive match on the warehouse sport, not a family filter.
 
 - **Example prompt:** "show me my last 10 rides"
 - **Example response:**
   ```json
   {"activities": [
-    {"id": 19284, "start_ts": "2026-05-30T00:14:00-07:00",
-     "start_ts_utc": "2026-05-30T07:14:00+00:00",
+    {"id": 3, "start_ts": "2024-06-06T02:00:00-07:00",
+     "start_ts_utc": "2024-06-06T09:00:00+00:00",
      "sport": "cycling", "sub_sport": "road",
-     "distance_m": 48230, "duration_s": 6240, "avg_hr": 142,
-     "avg_power_w": 215, "training_load": 134, "elevation_gain_m": 612}
+     "distance_m": 40000, "duration_s": 5499, "avg_hr": 138,
+     "avg_power_w": 200, "training_load": 66, "elevation_gain_m": 500}
   ]}
   ```
 
@@ -165,17 +167,18 @@ One activity's summary and optional laps with recorded units. No GPS dump -- cal
 - **Example prompt:** "tell me about activity 19284"
 - **Example response (truncated):**
   ```json
-  {"activity": {"id": 19284, "sport": "cycling", "distance_m": 48230, ...},
-   "laps": [{"lap_index": 1, "distance": 1000, "units": {"distance": "m"}}, ...]}
+  {"activity": {"id": 19284, "sport": "cycling", "distance_m": 48230},
+   "laps": [{"lap_index": 1, "distance": 1000, "units": {"distance": "m"}}]}
   ```
 
 ### `activity_intraday(activity_id, metrics=None, grain_seconds=None, target_points=500)`
 
-Per-second telemetry, auto-downsampled. `metrics` defaults to heart rate,
-power, cadence, speed and altitude. When the cap requires aggregation,
-`grain_seconds=None` auto-picks by duration (<=2h -> 30s,
-2-6h -> 60s, 6-24h -> 300s, >24h -> 900s). Hard-capped at 500 points
-per metric.
+Activity telemetry, using stored downsampled data if necessary. `metrics`
+defaults to heart rate, power, cadence, speed and altitude. For raw rows
+over the cap, `grain_seconds=None` picks a starting width by duration
+(<=2h -> 30s, 2-6h -> 60s, 6-24h -> 300s, >24h -> 900s). Buckets can
+widen further to meet the point cap. Coordinates, if explicitly requested,
+are sensitive.
 
 - **Example prompt:** "show the HR and power curve for activity 19284"
 - **Example response (truncated):**
@@ -183,7 +186,7 @@ per metric.
   {"activity_id": 19284, "series": {
      "heart_rate": {"grain_seconds": 30, "source": "raw", "points": 208,
        "truncated": true, "units": "bpm",
-       "samples": [{"ts": "2026-05-30T00:14:00-07:00", "value": 96}, ...]}
+       "samples": [{"ts": "2026-05-30T00:14:00-07:00", "value": 96}]}
    }}
   ```
 
@@ -191,9 +194,9 @@ per metric.
 
 ## Daily intraday metrics (single day)
 
-All return a payload with `grain_seconds`, `source`
-(`'raw'|'downsampled'`), `points`, `truncated`, `units`, `samples` --
-and are capped at 500 points.
+The four single-metric curves return `grain_seconds`, `source`, `points`,
+`truncated`, `units` and `samples`. Steps and snapshots are summaries,
+not curves. Sampling rates below are typical, not guaranteed.
 
 ### `daily_heart_rate(date)`
 
@@ -203,7 +206,7 @@ and are capped at 500 points.
 
 ### `daily_stress(date)`
 
-3-minute stress series + zone minutes. Units: `stress_score (0-100)`.
+3-minute stress series + zone minutes. Units: `0-100`.
 Zones: `rest (0-25)`, `low (26-50)`, `medium (51-75)`, `high (76-100)`.
 
 - **Example prompt:** "how stressed was I yesterday?"
@@ -211,13 +214,13 @@ Zones: `rest (0-25)`, `low (26-50)`, `medium (51-75)`, `high (76-100)`.
   ```json
   {"metric": "stress", "grain_seconds": 180, "source": "raw",
    "points": 480, "truncated": false, "units": "0-100",
-   "samples": [{"ts": "2026-05-31T00:00:00-07:00", "value": 22}, ...],
+   "samples": [{"ts": "2026-05-31T00:00:00-07:00", "value": 22}],
    "zones_minutes": {"rest": 612, "low": 480, "medium": 312, "high": 36}}
   ```
 
 ### `daily_body_battery(date)`
 
-Charge/drain curve. Units: `pct (0-100)`.
+Charge/drain curve. Units: `0-100`.
 
 `wake_value` is the nearest raw sample within 15 minutes of the recorded
 sleep end, independent of curve smoothing/downsampling. The additive
@@ -227,7 +230,7 @@ as `recovery_metrics`, below.
 
 ### `daily_respiration(date)`
 
-2-minute respiration series. Units: `breaths_per_minute`.
+2-minute respiration series. Units: `brpm` (breaths per minute).
 
 ### `daily_steps_and_intensity(date)`
 
@@ -236,8 +239,8 @@ Native step and floor intervals ending at midnight belong to the preceding day.
 
 ### `daily_snapshot(date)`
 
-Packaged one-call dashboard summary (sleep, HRV, RHR, body battery
-wake/sleep, training readiness, daily totals, last activity). No
+Packaged one-call dashboard summary (sleep, RHR, Body Battery at wake
+and daily extremes, training readiness, daily totals, last activity). No
 high-resolution series -- call this BEFORE drilling into single
 metrics.
 
@@ -252,7 +255,7 @@ sleep-end-aligned matching as `daily_body_battery`.
 
 Multi-metric series for cross-correlation. Align by instant, not array position. `metrics`
 defaults to `[heart_rate, stress, body_battery]`. Each metric is
-independently capped at 500 points.
+independently capped at 500 points. Check `errors` for unavailable metrics.
 
 - **Example prompt:** "how did my HR and stress move together yesterday?"
 
@@ -263,25 +266,28 @@ independently capped at 500 points.
 ### `fitness_trend(days=180, end_date=None)`
 
 CTL (chronic load, 42d EWMA), ATL (acute load, 7d EWMA), TSB (form =
-CTL - ATL). Units: `training_load`.
+the previous day's CTL minus the previous day's ATL). Units: `training_load`.
 
 - **Example prompt:** "is my fitness increasing?"
 - **Example response (truncated):**
   ```json
-  {"days": ["2025-12-04", "2025-12-05", ...],
-   "ctl": [42.1, 42.4, ...], "atl": [38.2, 41.0, ...],
-   "tsb": [3.9, 1.4, ...], "units": "training_load"}
+  {"days": ["2025-12-04", "2025-12-05"],
+   "ctl": [42.1, 42.4], "atl": [38.2, 41.0],
+   "tsb": [2.8, 3.9], "units": "training_load"}
   ```
 
 ### `weekly_fitness_summary(weeks=12, end_date=None)`
 
-Per-week, per-sport rollups. Weeks anchored Monday in local time.
+Per-week, per-sport distances. Weeks start Monday in local time. The
+query stops at `end_date`; `covered_end` is the last week's Sunday.
 
 - **Example prompt:** "weekly run + ride distance for the last 8 weeks"
 
 ### `stress_trend(days=90, end_date=None)`
 
-Daily mean stress + zone minutes over a window.
+`rows` contains days with valid samples: `date`, `avg_stress`,
+`rest_minutes`, `low_minutes`, `medium_minutes`, `high_minutes` and
+`samples`. Minutes estimate observed coverage, not gaps.
 
 ### `training_load_status(end_date=None)`
 
@@ -327,12 +333,14 @@ or after the event.
 - **Example prompt:** "Propose an 8-week cycling endurance plan for me
   to review."
 
-### `create_training_plan(plan, create_local=True, push_to_garmin=False, dry_run=True, confirm=False, allow_partial=False)`
+### `create_training_plan(plan, create_local=True, push_to_garmin=False, dry_run=None, confirm=False, allow_partial=False)`
 
-Side-effecting creation tool for a reviewed plan. By default it dry-runs
-local artifact creation and Garmin operations. Live Garmin Connect
-writes require `push_to_garmin=true`, `dry_run=false`, `confirm=true`,
-and `[training_plans] garmin_push_enabled = true`.
+Omitting `dry_run` uses `[training_plans].default_dry_run` (shipped as
+true). **Pass `dry_run=true` explicitly for a preview.** With dry run off,
+`create_local=true` saves JSON without requiring `confirm`. This happens
+before an optional Garmin push, so a failed push can leave a local file.
+Live pushes additionally require `push_to_garmin=true`, `confirm=true`,
+`[training_plans].garmin_push_enabled = true` and a matching account.
 
 Check the destination `user_id` and the preview. Edits that leave a stale
 `garmin_export` are rejected. Remove the obsolete export to rebuild from
@@ -389,16 +397,18 @@ share these rules.
 
 Returns activities ranked best-first (lower score = closer). Default
 matching is **sport-family** aware (`road_cycling`, `trail_running`,
-etc.); set `match_on_family=False` to fall back to bare `sport`.
-Activities with <50m elevation are matched on a flat threshold rather
-than the percentage band.
+etc.); `match_on_family=False` removes the sport restriction entirely.
+If both gains are below 50 m, the elevation delta is zero. Distance
+and duration bands still apply.
 
 - **Example prompt:** "find similar past rides to activity 19284"
 
 ### `compare_activities(activity_ids)`
 
-Side-by-side for 2-5 activities including weather context and signed
-deltas (latest minus earliest, with explicit units).
+Use a small list (typically 2-5 activities) for side-by-side summaries
+with signed deltas (latest minus earliest, with explicit units). Weather
+is optional. When presenting Open-Meteo readings, credit
+[Open-Meteo](https://open-meteo.com/) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
 
 - **Example prompt:** "compare these three rides side-by-side"
 
@@ -410,8 +420,9 @@ deltas (latest minus earliest, with explicit units).
 
 NP / IF / TSS / work / peak intervals
 (5s, 30s, 1min, 5min, 20min, 60min). Supply FTP if the current user
-profile does not expose it. Insufficient coverage is reported as null,
-not a zero effort; peaks never join samples across a recording gap.
+profile does not expose it. Missing FTP returns an error; no samples
+returns a note and `samples: 0`. Insufficient coverage yields null
+metrics, not a zero effort; peaks never join samples across a recording gap.
 
 - **Example prompt:** "how hard was activity 19284 in power terms?"
 
@@ -428,14 +439,15 @@ Rolling-N-day best power per duration. Default durations:
 
 ### `list_personal_records(sport=None)`
 
-All-time bests from the `personal_record` table.
+Records from `v_personal_record`, newest first, with `count` and `by_sport`.
 
 - **Example prompt:** "what are my running PRs?"
 - **Example response:**
   ```json
   {"records": [
     {"sport": "running", "category": "5K", "value": 1226.0,
-     "unit": "seconds", "activity_id": 17012, "achieved_ts": "2025-09-14T15:30:00Z"}
+     "unit": "sec", "activity_id": 17012, "achieved_ts": "2025-09-14T08:30:00-07:00",
+     "achieved_ts_utc": "2025-09-14T15:30:00+00:00"}
   ]}
   ```
 
@@ -459,19 +471,15 @@ All-time bests from the `personal_record` table.
 
 ## Safety reference
 
-- All write keywords (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`,
-  `CREATE`, `REPLACE`, `TRUNCATE`, `VACUUM`, `ATTACH`, `DETACH`,
-  `REINDEX`, `PRAGMA`, `ANALYZE`) are rejected at
-  `garmin_mcp.safety.ensure_select_only`, even when buried inside
-  block comments.
-- Multi-statement payloads are rejected -- only one optional trailing
-  `;` is permitted.
-- `garmin_query` rows are capped at `max_rows` (default 10 000); the
-  response sets `truncated: true` if more were available.
+- `garmin_query` accepts a single read-only SELECT or WITH query, not
+  writes or schema changes. Use positional `?` placeholders and a list
+  of JSON scalar values. An empty result need not have `columns`;
+  check `error` before interpreting an empty `rows` list.
+- The effective row limit is the minimum of `max_rows`, the configured
+  `mcp.max_rows_per_query` and 10,000. `truncated` reports extra rows.
+  A watchdog calls SQLite's `interrupt()` after the shorter of
+  `mcp.query_timeout_sec` and 30 seconds.
 - Live Garmin training-plan writes are not SQL writes. They are gated by
-  `[training_plans] garmin_push_enabled`, `dry_run=false`, and
-  `confirm=true`; dry-run mode reports the intended operations without
+  `push_to_garmin=true`, `[training_plans].garmin_push_enabled`, an
+  effective `dry_run=false` and `confirm=true`. A dry run previews operations without
   contacting Garmin Connect.
-- All `garmin_query` runs enforce a 30 s timeout via SQLite
-  `progress_handler` + `interrupt()` from a watchdog thread.
-- `params` accepts only `str | int | float | bool | bytes | None`.

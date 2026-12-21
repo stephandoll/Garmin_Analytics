@@ -15,7 +15,8 @@ systemctl --user list-timers 'garmin-analytics-*'
 .\scripts\doctor.ps1
 ```
 
-Doctor prints a line-by-line report and exits nonzero on failure.
+Doctor prints a line-by-line report (colorized by the Windows wrapper).
+It exits nonzero on failure. Warnings alone still give exit code zero.
 Each check has one of three outcomes:
 
 | Marker | Meaning |
@@ -31,44 +32,47 @@ The checks, in order:
 
 1. **Python 3.11+ available** (`python --version`). For an older virtual
    environment, follow the [upgrade instructions](new-device-setup.md#prerequisites).
-2. **SQLite >= 3.35** (`sqlite3 --version`).
-3. **`.venv\` exists** and `python -c "import garmin_analytics"` works.
+2. **SQLite >= 3.35** in Python's `sqlite3` module.
+3. **The running interpreter is the project venv**.
 4. **Required packages import**: `streamlit`, `fastmcp`, `pandas`,
    `plotly`, `garmin_health_data`. If Garmin workout push is enabled,
    `garminconnect` is checked too.
-5. **`garmin_data.db` exists** and is readable.
-6. **OAuth tokens exist** at `~/.garminconnect/<id>/`.
+5. **Warehouse readability**: a missing or empty warehouse warns;
+   an unreadable database fails.
+6. **OAuth token files**: missing tokens warn; multiple logins without
+   `[user].user_id` fail. Existence alone does not validate sign-in.
 7. **`last_sync.json`** is present and recent (warn if missing or stale;
    fail if the last run reported an error).
-8. **MCP server boots** and responds to a `tools/list` request.
-9. **MCP configs in detected clients** reference paths that exist.
+8. **MCP config entries** reference commands that exist. A missing
+   client config or entry is a warning, not an installation requirement.
+9. **In-process MCP handshake** lists tools and calls `garmin_ping`.
 10. **The interpreter can import the server** in a separate process.
 
 ## Step 2: read the right log
 
-All entrypoints write structured JSON-lines logs (one event per line)
-plus a human-readable `.txt` mirror. Default `log_dir` is `./logs`;
-override in `garmin_analytics.toml`.
+Sync and backup use structured JSON lines and a human-readable `.log.txt`
+mirror under `[paths].log_dir` (default `./logs`). Other commands may
+only print to the terminal. Inspect these sources **locally**:
 
 | Symptom | Log to read |
 | --- | --- |
-| Bootstrap failed | `bootstrap.log` |
-| Sync failed | `sync.log` |
-| Backup failed | `backup.log` |
-| Dashboard won't start | `dashboard.log` (only created when dashboard runs) |
-| MCP can't list / call tools | `mcp.log` |
-| Doctor reported FAIL | `doctor.log` |
+| Bootstrap or doctor failed | Terminal output and the failing check |
+| Sync failed | `sync.log`, `sync_extract.log`, `last_sync.json` beside the DB |
+| Backfill failed | Terminal output, retry sidecar and, on POSIX, `backfill_extract.log` |
+| Backup failed | `backup.log` and terminal output |
+| Dashboard won't start | Launcher terminal or service journal |
+| Dashboard-triggered sync failed | `sync_launch_*.log` and sync logs |
+| MCP can't list / call tools | Client diagnostics and the doctor's MCP checks |
 
-Each line is a structured event. The last `RUN_SUMMARY` event per run
-has the final `{status, duration_sec, rows_added, files_added, errors}`
-verdict. To pull the last sync's outcome quickly:
+`RUN_SUMMARY` contains status, duration and operation-specific fields.
+For the last recorded sync in a default checkout:
 
 ```powershell
-Get-Content .\logs\sync.log -Tail 1 | ConvertFrom-Json
+Get-Content .\last_sync.json -Raw | ConvertFrom-Json | Select-Object status, latest_date
 ```
 
-Logs rotate daily and keep the last 14 days by default
-(`[logging] keep_days` in `garmin_analytics.toml`).
+The structured logs and their mirrors rotate daily (`[logging].keep_days`,
+default 14). A successful extraction can still have failed optional steps.
 
 ## Common failures
 
@@ -120,14 +124,13 @@ failures (much faster than re-running the whole range):
 ```
 
 If the same chunks keep failing on repeated retries, inspect the
-`last_error` field in the sidecar and the corresponding `sync.log`
-section — a permanent failure usually means a specific date range has
-no data or a corrupted activity that needs manual triage.
+`last_error` field in the sidecar and the backfill output. On Linux,
+use `./scripts/bash/backfill.sh --retry-failed /path/to/sidecar.json`.
 
 ### Backfill: `DONE: every chunk failed` (exit code 1)
 
 **Cause:** Every chunk failed, which almost always means broken
-credentials (`tokens/` directory missing or stale), an account locked
+credentials (`~/.garminconnect/` missing or stale), an account locked
 by Garmin's bot protection, or no network at all.
 
 **Fix:**
@@ -151,16 +154,10 @@ holding a write lock.
 Get-Process python -ErrorAction SilentlyContinue | Format-Table Id, Path, StartTime
 ```
 
-Identify the stale one (usually the oldest), then:
-
-```powershell
-Stop-Process -Id <pid>
-```
-
-WAL mode (enabled on first open by `db.py`) lets readers and writers
-coexist, so this should be rare. If it persists, check the
-`-wal` and `-shm` sidecar files next to `garmin_data.db` -- a clean
-`garmin info` will checkpoint them.
+Wait for active writers to finish. Close only the application you have
+identified as holding the lock, then retry. Do not delete `-wal`, `-shm`
+or `-journal` files: they may be needed for recovery. WAL permits
+concurrent readers but not multiple simultaneous writers.
 
 ### Bootstrap / doctor: `imports: Missing: <pkg>` even though pip says the package IS installed
 
@@ -179,17 +176,10 @@ package), and the package's `proxy.py` imports
 `PrivateKeyJWTClientAuthenticator` from `auth.py` -- which only exists
 in the new layout.
 
-**Fix (general):** clean uninstall + force reinstall without using the
-pip cache:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip uninstall -y <pkg>
-Remove-Item -Recurse -Force .\.venv\Lib\site-packages\<pkg> -ErrorAction SilentlyContinue
-.\.venv\Scripts\python.exe -m pip install --force-reinstall --no-cache-dir <pkg>
-```
-
-The `Remove-Item` step is the one a plain `pip install --force-reinstall`
-misses -- pip won't delete orphan files at paths the wheel didn't ship.
+**Fix:** stop jobs using the environment, move only the old `.venv`
+aside and follow the [setup instructions](new-device-setup.md#prerequisites).
+Use `-InitialMode skip` or `--initial-mode skip` to avoid an unwanted
+download. Do not move or delete your data.
 
 The newer `doctor.ps1` / `bootstrap.ps1` distinguishes
 `ModuleNotFoundError` ("really missing → pip install") from other
@@ -271,9 +261,12 @@ machine's venv, or the client wasn't restarted after install.
 **Fix:**
 
 ```powershell
-.\scripts\install-mcp-configs.ps1
+.\scripts\install-mcp-configs.ps1 -Client copilot -Write
 ```
 
+For VS Code use `-Client vscode`. Without `-Write` the command only
+previews the merged configuration. On Linux use
+`./scripts/bash/install-mcp-configs.sh --client copilot --write`.
 Then **fully quit and re-open** Copilot CLI (or VS Code) -- MCP
 servers are spawned at client startup. From inside the client:
 
@@ -281,27 +274,24 @@ servers are spawned at client startup. From inside the client:
 
 Should return `{ok: true, ts: ...}` from `garmin_ping`.
 
-If still failing, check `mcp.log`. A common pattern:
+If still failing, check the client's diagnostics and the doctor's
+`mcp:handshake`, `mcp:<client>` and `subprocess` checks. An in-process
+ping does not guarantee the external client is using the right config.
+See [client setup](../mcp-configs/README.md).
 
-```
-{"event": "tool_register_failed", "error": "ModuleNotFoundError: No module named 'pandas'"}
-```
-
-means the venv installed without the right extras -- re-bootstrap.
-
-### MCP: queries return "Forbidden SQL keyword"
+### MCP: query rejected as a write or unsupported statement
 
 **Cause:** The safety layer in
 [`src/garmin_mcp/safety.py`](../src/garmin_mcp/safety.py) blocks all
 write/DDL operations (INSERT, UPDATE, DELETE, CREATE, DROP, ALTER,
-PRAGMA, ATTACH, etc.) including inside comments. This is intentional
--- the MCP server is read-only.
+PRAGMA, ATTACH, etc.). `garmin_query` is read-only; the separate
+training-plan creation tool does not grant SQL write access.
 
 **Fix:** rewrite the query as a pure `SELECT` (or `WITH ... SELECT`).
 If the LLM keeps trying write queries, prompt it more directly:
 "This is a read-only data warehouse. Run a SELECT to answer it."
 
-### MCP: query times out at 30s
+### MCP: query times out
 
 **Cause:** SQLite query hit the watchdog timeout. The query is
 probably hitting `activity_ts_metric` without filtering by activity_id
@@ -309,12 +299,11 @@ or time range.
 
 **Fix:**
 
-1. Look at the SQL in `mcp.log` (logged before each execution).
-2. Add a filter (`WHERE activity_id = ?` or `WHERE ts BETWEEN ?
-   AND ?`).
-3. If a legitimate analytical query needs more time, bump
-   `[mcp] query_timeout_sec` in `garmin_analytics.toml`. Don't push
-   above 120 -- a hung query starves the LLM.
+1. Prefer a [purpose-built tool](mcp-tools.md#choosing-the-right-tool).
+2. Inspect `garmin_schema()` and limit the query to needed columns,
+   activities or dates. Pass bind values as a list.
+3. Check `[mcp].query_timeout_sec`. The server enforces the smaller of
+   this value and 30 seconds. A larger setting cannot raise the ceiling.
 
 ### Backup: verification failed
 
@@ -323,9 +312,9 @@ detected corruption. Usually disk full or a flaky external drive.
 
 **Fix:**
 
-* The failed write is left as `garmin_backup_<stamp>.zip.failed`
-  next to where the good one would have been.
-* `backup.log` has the underlying error.
+* A failed copy may leave `.zip.tmp` or `.zip.failed`. Local staging
+  errors may leave no archive at the destination.
+* Inspect `backup.log` and the command's error output privately.
 * Free up space / swap the drive and re-run. Backups are idempotent
   -- each run produces a fresh ZIP.
 
@@ -371,18 +360,13 @@ found; check the action's executable as well as its script path.
 
 1. `last_sync.json` (path from `garmin_analytics.toml`, default
    `./last_sync.json`) for the headline `{status, err, latest_date}`.
-2. `<log_dir>\<component>.log` for structured events.
-3. `<log_dir>\<component>.log.txt` for the same events in
-   human-readable form.
-4. `scripts\doctor.ps1 -Verbose` for extra diagnostics.
+2. [The relevant output or log](#step-2-read-the-right-log).
+3. `.\scripts\doctor.ps1` or `./scripts/bash/doctor.sh`.
 
 ## Reporting bugs
 
-When opening an issue, please include:
-
-* `scripts\doctor.ps1` output (sanitize paths that contain your name).
-* The last 100 lines of the relevant `.log.txt`.
-* Python + SQLite versions.
-* OS (Windows 10/11 build, or macOS / Linux distro).
-
-Don't include `garmin_tokens.json` or `garmin_data.db`.
+Include the project version, OS, Python and SQLite versions, steps using
+[synthetic fixtures](../CONTRIBUTING.md) and a short sanitized error.
+Never paste logs, full doctor output, paths, account IDs or MCP configs.
+Do not attach databases, backups, real screenshots, routes or raw exports.
+Use [private reporting](../SECURITY.md) for security and privacy concerns.

@@ -274,10 +274,10 @@ def test_flat_workout_with_distance_is_not_calendar_event() -> None:
 
 def test_activity_calendar_item_is_not_event() -> None:
     raw = {
-        "id": 23169854180,
+        "id": 101,
         "itemType": "activity",
-        "date": "2026-06-07",
-        "title": "Seattle Road Cycling",
+        "date": "2024-06-07",
+        "title": "Fixture road ride",
         "activityTypeId": 10,
         "completionTarget": {"unit": "mile", "unitType": "distance", "value": 50.0},
         "courseId": 12345,

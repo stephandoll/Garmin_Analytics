@@ -10,8 +10,7 @@ defense in depth so the LLM can never:
 * return a huge result set that blows the LLM's context window,
 * hang the server with a runaway scan (Cartesian, unindexed query).
 
-This module is the single place those rules live. The MCP query tool
-and the analytics `run_select` helper both call into it.
+The MCP wrapper applies configured limits before calling this module.
 """
 
 from __future__ import annotations
@@ -143,7 +142,6 @@ def limited_select(
     cleaned = ensure_select_only(sql)
     safe_params = validate_params(params)
 
-    # set_progress_handler runs from another thread when interrupt fires.
     cancelled: dict[str, bool] = {"flag": False}
 
     def _interrupt() -> None:

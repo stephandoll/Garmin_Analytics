@@ -14,18 +14,13 @@ from garmin_analytics import config as config_mod
 from garmin_analytics import db as db_mod
 from garmin_analytics import schema as schema_mod
 from garmin_analytics.timeutil import UTC
-
-FIXTURE_DB = Path(__file__).resolve().parent / "fixtures" / "garmin_sample.db"
+from tests.fixtures.build_fixture import build_fixture
 
 
 def _build_minimal_warehouse(db_path: Path) -> None:
     """Create a tiny SQLite DB that mimics garmin-health-data's surface.
 
-    Only the tables the analytics layer touches in unit tests are
-    created. The synthetic generator in `tests/fixtures/build_fixture.py`
-    (Phase 1, build-fixture todo) will produce a richer DB; this is the
-    minimal seed so db.py / schema.py / queries.py have something to
-    introspect now.
+    This minimal seed is separate from the month of synthetic sample data.
     """
     with sqlite3.connect(db_path) as conn:
         conn.executescript(
@@ -156,15 +151,10 @@ def _reset_module_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
 
 @pytest.fixture(scope="session")
-def sample_db_path() -> Path:
-    """Absolute path of the committed sample DB. Read-only callers can use it directly."""
-    if not FIXTURE_DB.exists():  # pragma: no cover - friendly message
-        msg = (
-            f"Fixture DB missing at {FIXTURE_DB}. "
-            f"Regenerate with: python tests/fixtures/build_fixture.py"
-        )
-        raise RuntimeError(msg)
-    return FIXTURE_DB
+def sample_db_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Share a read-only seed; loader tests install their own calendar schemas."""
+    path = tmp_path_factory.mktemp("warehouse") / "garmin_sample.db"
+    return build_fixture(path, include_calendar=False)
 
 
 @pytest.fixture

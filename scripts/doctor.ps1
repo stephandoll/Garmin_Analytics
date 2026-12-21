@@ -1,13 +1,13 @@
 #requires -Version 5.1
+
 <#
 .SYNOPSIS
     Run Garmin Analytics environment health checks.
 
 .DESCRIPTION
-    Wraps `python -m garmin_analytics.diagnostics`. Activates the venv,
-    runs the diagnostics module, prints a colorized report, and exits
-    non-zero on the first FAIL so it can be used in CI or in
-    `bootstrap.ps1`'s final verification step.
+    Runs `garmin_analytics.diagnostics` with the project interpreter.
+    Prints a colorized report and exits non-zero if any check fails.
+    Warnings alone allow exit zero. Does not verify a live Garmin login.
 
 .PARAMETER SkipMcp
     Skip the MCP server handshake check (useful when iterating on the

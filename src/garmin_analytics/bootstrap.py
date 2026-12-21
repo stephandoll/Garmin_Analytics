@@ -5,9 +5,7 @@ Pure-Python core for ``scripts/bootstrap.ps1`` (Windows) and
 Python rather than PowerShell makes it:
 
 * testable (every step is a callable with injectable IO),
-* portable (single source of truth for both wrappers),
-* idempotent (each step inspects the current state and short-circuits
-  when there is nothing to do).
+* portable (shared steps with platform-specific sign-in and scheduling).
 
 The wrapper scripts are thin: they ensure a venv exists, install
 ``garmin_analytics`` into it, then exec ``python -m garmin_analytics.bootstrap``.
@@ -525,7 +523,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--non-interactive",
         action="store_true",
-        help="Accept every default and don't prompt (for headless / scripted reinstalls).",
+        help="Skip prompts. Downloads need an existing login; use --initial-mode skip to defer.",
     )
     parser.add_argument(
         "--restore-from",
@@ -537,12 +535,12 @@ def main(argv: list[str] | None = None) -> int:
         "--initial-mode",
         choices=("full", "quick30", "skip"),
         default="quick30",
-        help="Initial data load: full multi-year backfill, last 30 days, or skip.",
+        help="Multi-year backfill, recent sync (default, includes weather unless disabled), or skip.",
     )
     parser.add_argument(
         "--clients",
         default="copilot,vscode" if platform.system() == "Windows" else "",
-        help="Comma list of MCP clients to register (copilot,vscode,claude).",
+        help="Write configs for comma-separated clients (copilot,vscode,claude). Windows defaults to copilot,vscode.",
     )
     parser.add_argument(
         "--register-sync",

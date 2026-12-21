@@ -1,3 +1,10 @@
+<#
+.SYNOPSIS
+  Fill missing activity weather from Open-Meteo (last 30 days by default).
+.DESCRIPTION
+  Sends rounded start coordinates and UTC dates unless [weather] enabled
+  is false. -Limit restricts the number of activities when positive.
+#>
 [CmdletBinding()]
 param(
   [int]$SinceDays = 30,

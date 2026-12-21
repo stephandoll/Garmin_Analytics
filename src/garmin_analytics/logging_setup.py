@@ -1,8 +1,6 @@
-"""Uniform logging for every Garmin Analytics entrypoint.
+"""Logging and status helpers for Garmin Analytics.
 
-Every component (`sync`, `backup`, `dashboard`, `mcp`, `bootstrap`,
-`doctor`) calls `configure_logging(component)` exactly once at startup.
-The function:
+Sync and backup use `configure_logging(component)`. The function:
 
 * creates `<log_dir>/<component>.log` (JSON-lines) and
   `<log_dir>/<component>.log.txt` (human-readable) handlers,
@@ -11,9 +9,8 @@ The function:
 * installs a process-wide stderr handler at the same level so
   PowerShell tasks surface failures even when stdout is captured.
 
-The JSON-lines stream is what humans (and `doctor.ps1`) parse for
-machine-readable run summaries; the `.txt` stream stays friendly for
-quick tailing.
+The JSON-lines stream includes machine-readable run summaries; the
+`.txt` stream stays friendly for quick tailing.
 
 Failure notifications on Windows are sent via `BurntToast` when
 available. `notify_failure(...)` is a no-op on other platforms or when

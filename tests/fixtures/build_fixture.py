@@ -1,10 +1,8 @@
 """Build a deterministic synthetic Garmin warehouse for tests.
 
-Run this script to (re)generate ``tests/fixtures/garmin_sample.db``. The
-fixture mirrors the subset of the ``garmin-health-data`` schema that the
-analytics + similarity + MCP layers actually read. It is intentionally
-small (<500 KB on disk) and seeded so successive runs produce a
-bit-identical file -- diffable and stable in git.
+Pytest generates the base warehouse in a temporary directory. The full
+fixture adds calendar data for planning tests. Run this script to make an
+ignored local copy of the full fixture; no database is needed in Git.
 
 The fixture covers 30 days of activity (2024-06-01 through 2024-06-30)
 with:
@@ -12,7 +10,7 @@ with:
 * daily 2-minute heart-rate samples, 3-minute stress samples,
   continuous body-battery, 2-minute respiration
 * 5 sample activities (2 outdoor runs, 2 outdoor rides with power,
-  1 indoor cycling) with per-second telemetry
+  1 indoor cycling) with one-minute telemetry
 * user profile + zones
 * training-load daily rollup
 
@@ -53,9 +51,6 @@ def _create_schema(conn: sqlite3.Connection) -> None:
         DROP TABLE IF EXISTS activity;
         DROP TABLE IF EXISTS activity_ts_metric;
         DROP TABLE IF EXISTS activity_weather;
-        DROP TABLE IF EXISTS garmin_calendar_event;
-        DROP TABLE IF EXISTS garmin_course_detail;
-        DROP TABLE IF EXISTS garmin_planned_workout;
         DROP TABLE IF EXISTS personal_record;
         DROP TABLE IF EXISTS sleep;
 
@@ -134,57 +129,6 @@ def _create_schema(conn: sqlite3.Connection) -> None:
             start_lon REAL
         );
 
-        CREATE TABLE garmin_calendar_event (
-            event_uid TEXT PRIMARY KEY,
-            source TEXT,
-            event_date TEXT,
-            title TEXT,
-            event_type TEXT,
-            sport TEXT,
-            distance_m REAL,
-            elevation_gain_m REAL,
-            course_id TEXT,
-            course_name TEXT,
-            course_url TEXT,
-            event_id TEXT,
-            calendar_item_id TEXT,
-            raw_json TEXT,
-            synced_at TEXT
-        );
-
-        CREATE TABLE garmin_course_detail (
-            source TEXT,
-            course_id TEXT,
-            course_name TEXT,
-            distance_m REAL,
-            elevation_gain_m REAL,
-            elevation_loss_m REAL,
-            route_points_json TEXT,
-            elevation_profile_json TEXT,
-            raw_json TEXT,
-            synced_at TEXT,
-            PRIMARY KEY (source, course_id)
-        );
-
-        CREATE TABLE garmin_planned_workout (
-            planned_workout_uid TEXT PRIMARY KEY,
-            source TEXT,
-            workout_date TEXT,
-            sport TEXT,
-            title TEXT,
-            workout_type TEXT,
-            duration_sec REAL,
-            distance_m REAL,
-            planned_load REAL,
-            workout_id TEXT,
-            scheduled_workout_id TEXT,
-            plan_id TEXT,
-            plan_name TEXT,
-            calendar_item_id TEXT,
-            intensity_target TEXT,
-            raw_json TEXT,
-            synced_at TEXT
-        );
         CREATE INDEX idx_act_sport_ts ON activity(sport, start_ts);
         CREATE INDEX idx_act_ts ON activity(start_ts);
 
@@ -406,7 +350,7 @@ def _insert_activities(conn: sqlite3.Connection, rng: random.Random) -> None:
                 lon,
             )
         )
-        # Per-second telemetry at 60-second cadence to keep DB small but realistic.
+        # Sample once a minute to keep the fixture small.
         n_samples = mt // 60
         for i in range(int(n_samples)):
             t = start + timedelta(seconds=i * 60)
@@ -452,6 +396,61 @@ def _insert_personal_records(conn: sqlite3.Connection) -> None:
 
 
 def _insert_calendar(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE garmin_calendar_event (
+            event_uid TEXT PRIMARY KEY,
+            source TEXT,
+            event_date TEXT,
+            title TEXT,
+            event_type TEXT,
+            sport TEXT,
+            distance_m REAL,
+            elevation_gain_m REAL,
+            course_id TEXT,
+            course_name TEXT,
+            course_url TEXT,
+            event_id TEXT,
+            calendar_item_id TEXT,
+            raw_json TEXT,
+            synced_at TEXT
+        );
+
+        CREATE TABLE garmin_course_detail (
+            source TEXT,
+            course_id TEXT,
+            course_name TEXT,
+            distance_m REAL,
+            elevation_gain_m REAL,
+            elevation_loss_m REAL,
+            route_points_json TEXT,
+            elevation_profile_json TEXT,
+            raw_json TEXT,
+            synced_at TEXT,
+            PRIMARY KEY (source, course_id)
+        );
+
+        CREATE TABLE garmin_planned_workout (
+            planned_workout_uid TEXT PRIMARY KEY,
+            source TEXT,
+            workout_date TEXT,
+            sport TEXT,
+            title TEXT,
+            workout_type TEXT,
+            duration_sec REAL,
+            distance_m REAL,
+            planned_load REAL,
+            workout_id TEXT,
+            scheduled_workout_id TEXT,
+            plan_id TEXT,
+            plan_name TEXT,
+            calendar_item_id TEXT,
+            intensity_target TEXT,
+            raw_json TEXT,
+            synced_at TEXT
+        );
+        """
+    )
     event_rows = []
     course_rows = []
     workout_rows = []
@@ -531,7 +530,7 @@ def _insert_calendar(conn: sqlite3.Connection) -> None:
     )
 
 
-def build_fixture(path: Path = FIXTURE_DB) -> Path:
+def build_fixture(path: Path = FIXTURE_DB, *, include_calendar: bool = True) -> Path:
     """Build the fixture database deterministically."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -546,7 +545,8 @@ def build_fixture(path: Path = FIXTURE_DB) -> Path:
         _insert_training_load(conn, rng)
         _insert_activities(conn, rng)
         _insert_personal_records(conn)
-        _insert_calendar(conn)
+        if include_calendar:
+            _insert_calendar(conn)
         conn.commit()
         conn.execute("VACUUM")
     finally:
