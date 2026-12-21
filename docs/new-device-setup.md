@@ -31,10 +31,13 @@ winget install Python.Python.3.12
 ```
 
 For an existing checkout, the dashboard requires Streamlit 1.68 or later
-in the 1.x series. If `.venv` still runs Python 3.10, stop the dashboard
-and scheduled jobs, deactivate the environment and rename **only** `.venv`.
-Re-run bootstrap with Python 3.11+ (3.12 recommended). Keep your warehouse,
-raw files, config and credentials in place; no data migration is needed.
+in the 1.x series. When moving from Python 3.10 or FastMCP 2, rebuild the
+environment so old packages such as `diskcache` are not left installed.
+Stop the dashboard, MCP clients and scheduled jobs, deactivate the
+environment and move **only** `.venv` aside outside the checkout. Re-run
+bootstrap with Python 3.11+ (3.12 recommended) and `--initial-mode skip`
+or `-InitialMode skip`. Keep your warehouse, raw files, config and
+credentials in place; no data migration is needed.
 
 macOS:
 

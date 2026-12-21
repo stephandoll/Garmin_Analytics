@@ -13,7 +13,7 @@ Run:
 Set ``GARMIN_ANALYTICS_CONFIG`` to point at a non-default config.
 """
 
-# Eager annotations keep FastMCP 2.x from rebuilding functions without their keyword defaults.
+# Keep annotations eager so FastMCP preserves keyword defaults in the tool schemas.
 import sqlite3
 from collections.abc import Callable
 from datetime import date as date_cls

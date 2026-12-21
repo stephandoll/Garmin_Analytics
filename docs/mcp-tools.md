@@ -69,7 +69,7 @@ Use `python --version` for that.
 - **Example prompt:** "what version of the garmin tooling is running?"
 - **Example response:**
   ```json
-  {"garmin_analytics": "0.1.0", "garmin_health_data": "2.11.2", "fastmcp": "2.14.7", "python": null}
+  {"garmin_analytics": "0.1.0", "garmin_health_data": "2.11.2", "fastmcp": "3.4.16", "python": null}
   ```
 
 ### `get_current_zones()`

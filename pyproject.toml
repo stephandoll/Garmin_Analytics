@@ -40,7 +40,7 @@ dashboard = [
     "pydeck>=0.9,<1.0",
 ]
 mcp = [
-    "fastmcp>=2.0,<3.0",
+    "fastmcp>=3.2,<4.0",
 ]
 weather = [
     "httpx>=0.27,<1.0",
@@ -49,7 +49,9 @@ push = [
     "garminconnect[workout]>=0.3,<1.0",
 ]
 dev = [
-    "pytest>=7.4,<9.0",
+    "pytest>=9.0.3,<10.0",
+    # Older AnyIO plugins use a deprecated pytest alias; warnings are errors here.
+    "anyio>=4.16,<5.0",
     "pytest-cov>=4.1,<7.0",
     "ruff>=0.6,<1.0",
     "pre-commit>=3.5,<5.0",
@@ -110,7 +112,7 @@ ignore = [
 "src/garmin_analytics/db_compat_views.py" = ["PLR0912", "PLR0915"]
 
 [tool.pytest.ini_options]
-minversion = "7.4"
+minversion = "9.0.3"
 testpaths = ["tests"]
 addopts = [
     "-ra",

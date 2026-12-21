@@ -35,6 +35,16 @@ pytest --maxfail=5 -q -m "not needs_network"
 Hooks may format files. Review the resulting diff. Tests marked `needs_network`
 can contact external providers; run them only deliberately.
 
+## Updating dependencies
+
+Bootstrap and CI install from `pyproject.toml`. Keep its version bounds
+compatible with the pins in `requirements-lock.txt`, the Windows Python
+3.12 snapshot for the dashboard, dev, MCP and weather extras. Regenerate
+it from any platform using the `uv pip compile` command in its header.
+Append `--upgrade-package NAME` for each dependency to refresh. Check
+`python -m pip check` and the offline suite in a fresh environment; passing
+CI alone does not verify the Windows lock.
+
 ## Reproduce with synthetic data
 
 `tests/conftest.py` builds a temporary base database once per test session.
