@@ -7,6 +7,10 @@ It uses [garmin-health-data](https://pypi.org/project/garmin-health-data/)
 for sign-in and extraction. A local database does **not** mean every
 operation is offline; see [Privacy](#privacy) before connecting a client.
 
+![Garmin Analytics dashboard showing 180 days of fitness, fatigue and form trends](docs/images/training-dashboard.jpg)
+
+*Training > Load & volume, shown with synthetic data.*
+
 ## What you get
 
 ```
