@@ -151,6 +151,7 @@ for its in-process check.
 | `units.py` | SI <-> user-preferred conversions (mi/km, ft/m, F/C, lb/kg, min/mi vs. min/km). |
 | `db.py`, `db_compat_views.py` | Warehouse initialization, read/write connection helpers, account checks and schema normalization. |
 | `schema.py` | Table / column introspection + cached catalog. |
+| `geo.py` | Parse, split and simplify recorded GPS paths. |
 | `sport_taxonomy.py` | Sport-family mapping (road_cycling, trail_running, ...). |
 | `zones.py` | Resolve HR / power zones at a point in time. |
 | `metrics.py` | CTL / ATL / TSB, weekly rollups, TRIMP, decoupling, **NP / IF / TSS**, power-duration curve. |
@@ -213,6 +214,30 @@ labels projection confidence with reasons, and exports
 sanitized Markdown/JSON/CSV artifacts without raw Garmin payloads.
 Durability windows and block lengths are comma-separated whole days within
 the historical comparison window (1 to 1,095 days).
+
+### Year in review (`year_review/`)
+
+`python -m garmin_dashboard.year_review` writes one HTML file per calendar
+year. It does not import Streamlit.
+
+```
+data.py       # activities, totals, streaks, tours, routes and elevation in SI units
+story.py      # display units and every computed sentence, as JSON-ready data
+render.py     # inline the assets and data, then replace the file in one step
+assets/       # page.html, style.css, js/ (one file per section) and the Georama font
+```
+
+* Days follow `[user].timezone`. When two recordings mostly overlap, the one
+  with more distance counts.
+* `story.py` mentions other years only for a record across every year on file,
+  or for at least 1.5 times the distance of the year before.
+* A tour is two or more days of rides that each start near the last finish and
+  away from the first start. One rest day is allowed.
+* Elevation profiles use `activity_intraday`, so pruned years fall back to
+  60-second data. Years without GPS leave out the maps and profiles.
+* Both looks share one page structure. `style.css` holds the colors and type of
+  each. Only the opening map, drawn on a canvas, asks the script which look is on.
+* A content security policy in `page.html` blocks every network request.
 
 ## MCP server (`src/garmin_mcp/`)
 
