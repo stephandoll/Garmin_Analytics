@@ -174,6 +174,7 @@ def _build_v_activity(conn: sqlite3.Connection, existing: set[str]) -> str | Non
 
     has_cycling = "cycling_agg_metrics" in existing
     has_running = "running_agg_metrics" in existing
+    has_supplemental = "supplemental_activity_metric" in existing
     path_lat: str | None = None
     path_lon: str | None = None
     if "activity_path" in existing:
@@ -266,6 +267,10 @@ def _build_v_activity(conn: sqlite3.Connection, existing: set[str]) -> str | Non
         elev_parts.append("a.elevation_gain")
     if "elevation_gain_m" in cols:
         elev_parts.append("a.elevation_gain_m")
+    # Hikes, walks and trail runs have no *_agg_metrics gain; Garmin's value
+    # arrives as a supplemental metric instead.
+    if has_supplemental:
+        elev_parts.append("s.value")
 
     def _coalesce_or_plain(parts: list[str], alias: str) -> str:
         if not parts:
@@ -346,6 +351,11 @@ def _build_v_activity(conn: sqlite3.Connection, existing: set[str]) -> str | Non
         joins += f" LEFT JOIN cycling_agg_metrics c ON c.activity_id = a.{activity_id_col}"
     if has_running:
         joins += f" LEFT JOIN running_agg_metrics r ON r.activity_id = a.{activity_id_col}"
+    if has_supplemental:
+        joins += (
+            " LEFT JOIN supplemental_activity_metric s"
+            f" ON s.activity_id = a.{activity_id_col} AND s.metric = 'elevation_gain'"
+        )
     if has_path_join:
         joins += f" LEFT JOIN activity_path p ON p.activity_id = a.{activity_id_col}"
 

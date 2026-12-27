@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -60,6 +61,33 @@ def test_readers_refresh_views_after_first_import(tmp_path):
         assert reader.execute("SELECT activity_id FROM v_activity").fetchone()[0] == 42
     finally:
         reader.close()
+
+
+def test_activity_view_fills_missing_climbing_from_supplemental_metrics(tmp_path):
+    path = tmp_path / "data.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE activity(activity_id INTEGER PRIMARY KEY, activity_type_key TEXT);
+            CREATE TABLE cycling_agg_metrics(
+                activity_id INTEGER PRIMARY KEY, avg_power REAL, elevation_gain REAL
+            );
+            CREATE TABLE supplemental_activity_metric(
+                activity_id INTEGER, metric TEXT, value REAL, PRIMARY KEY(activity_id, metric)
+            );
+            INSERT INTO activity VALUES (1,'road_biking'),(2,'hiking'),(3,'walking');
+            INSERT INTO cycling_agg_metrics VALUES (1,NULL,500);
+            INSERT INTO supplemental_activity_metric VALUES
+                (1,'elevation_gain',999),
+                (2,'elevation_gain',420),(2,'elevation_loss',415),(2,'steps',9000),
+                (3,'steps',3000);
+            """
+        )
+    with closing(open_read_only(path)) as reader:
+        rows = reader.execute(
+            "SELECT activity_id, elevation_gain FROM v_activity ORDER BY activity_id"
+        ).fetchall()
+    assert [tuple(row) for row in rows] == [(1, 500), (2, 420), (3, None)]
 
 
 def test_unscoped_readers_reject_a_mixed_warehouse(tmp_path):
