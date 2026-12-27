@@ -41,6 +41,9 @@ operation is offline; see [Privacy](#privacy) before connecting a client.
   alerts, seven-day health averages and links to the relevant reports.
   [Seven destinations](#launch-the-dashboard) cover everything from intraday
   readings and comparable activities to route maps and event planning.
+* **Year in review**: one interactive HTML page about a year of cycling,
+  running, hiking and walking. It works offline and has two looks to switch
+  between. See [Look back on a year](#look-back-on-a-year).
 * **MCP server** with 30 tools. Analytics tools are read-only.
   Plan creation can save local files and, with opt-in and confirmation,
   schedule Garmin workouts. The shipped default is a dry run. Full catalog:
@@ -132,6 +135,25 @@ at `/`; replace bookmarks to the old individual reports.
 Use the selector below the title to change reports. Filters belong to the
 current report. **Compare this activity** and **View stages for this event**
 carry your selection across; **Reset** returns to the destination's own controls.
+
+### Look back on a year
+
+Build a page for this year, or for any earlier one, from the project
+environment:
+
+```sh
+python -m garmin_dashboard.year_review --open
+python -m garmin_dashboard.year_review --year 2025
+```
+
+Each page is saved as `exports/year-in-review-<year>.html`. Set
+`[paths] year_review_dir` to use another folder. Run the command again after
+a sync to include new activities. Switch between **Race poster** and
+**Night ride** at the top of the page, choose a sport to filter by, or press
+**Play the year** to watch your routes appear in date order. Other years are
+mentioned only where the chosen year stands out.
+
+The page holds your exact routes, including where you live. Keep it private.
 
 ### Ask Copilot a question
 
@@ -248,6 +270,9 @@ Secrets live separately:
   `create_training_plan` can write a local artifact outside dry-run mode.
   Uploading workouts additionally requires `push_to_garmin=true`, config
   opt-in and `confirm=true`. Explicitly use `dry_run=true` to preview.
+* Year-in-review pages make no network requests, but they embed exact GPS
+  routes. The default folder is git-ignored, and on Linux and macOS only
+  your user account can read the file. Don't publish or attach one.
 * Weather backfill sends the rounded location and date described above.
   `--skip-weather` / `-SkipWeather` applies to one sync. On POSIX,
   `backfill_on_sync = false` also stops automatic backfill. Use
@@ -314,6 +339,9 @@ fixtures and the offline CI commands. Report security or privacy concerns
 The project code is [MIT licensed](LICENSE). That license does not cover
 Garmin services or third-party data. Use only accounts you are authorized
 to access and follow [Garmin's terms](https://www.garmin.com/en-US/legal/terms-of-use/).
+
+Year-in-review pages embed the [Georama](https://github.com/productiontype/Georama)
+font, which is under the [SIL Open Font License](src/garmin_dashboard/year_review/assets/fonts/OFL.txt).
 
 Weather data by [Open-Meteo](https://open-meteo.com/) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/));
 the dashboard derives adjusted trends and may average historical readings.

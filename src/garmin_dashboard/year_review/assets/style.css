@@ -1,0 +1,601 @@
+@font-face {
+  font-family: Georama;
+  src: url(data:font/woff2;base64,{{font}}) format("woff2");
+  font-weight: 100 900;
+  font-stretch: 62.5% 150%;
+}
+
+/* Race poster: flat spot colors, one dark ink, the heaviest numerals.
+   Night ride: the same four sports as lights on a dark road. */
+:root {
+  --ink: #1b1440;
+  --paper: #fff;
+  --cycling: #ffc61a;
+  --running: #ff5f3b;
+  --hiking: #27b87f;
+  --walking: #cbb6ff;
+  --page: var(--ink);
+  --bar-field: var(--ink);
+  --bar-text: #fff;
+  --huge: 900;
+  --strong: 800;
+  --label: 650;
+  --text: 480;
+  --bar: 52px;
+  --edge: clamp(20px, 4.6vw, 120px);
+  --gutter: max(var(--edge), calc((100vw - 1680px) / 2));
+}
+
+[data-look="night"] {
+  --ink: #0b090d;
+  --paper: #f7ecdb;
+  --cycling: #ffb23e;
+  --running: #ff5a4d;
+  --hiking: #3ce3a6;
+  --walking: #bba6ff;
+  --huge: 210;
+  --strong: 480;
+  --label: 480;
+  --text: 400;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: var(--bar);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--paper);
+  font-family: Georama, "Arial Narrow", Arial, sans-serif;
+  font-size: 17px;
+  font-weight: var(--text);
+  line-height: 1.45;
+}
+
+h1, h2, h3, p, ul, figure, fieldset, table { margin: 0; padding: 0; border: 0; }
+ul { list-style: none; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+svg { display: block; overflow: visible; }
+svg text { fill: currentColor; font-size: 14px; font-weight: var(--label); font-stretch: 85%; }
+:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+[data-sport="cycling"] { --sport: var(--cycling); }
+[data-sport="running"] { --sport: var(--running); }
+[data-sport="hiking"] { --sport: var(--hiking); }
+[data-sport="walking"] { --sport: var(--walking); }
+
+/* --- Type ---------------------------------------------------------------- */
+
+.huge {
+  display: inline-block;
+  font-stretch: 62.5%;
+  font-weight: var(--huge);
+  font-variant-numeric: proportional-nums;
+  letter-spacing: -0.012em;
+  line-height: 0.74;
+}
+
+.unit {
+  font-stretch: 75%;
+  font-weight: var(--strong);
+  line-height: 0.95;
+  text-wrap: balance;
+}
+
+.lede {
+  max-width: 40ch;
+  font-size: clamp(18px, 1.5vw, 23px);
+  text-wrap: pretty;
+}
+
+figcaption {
+  font-size: clamp(18px, 1.5vw, 22px);
+  font-stretch: 85%;
+  font-weight: var(--strong);
+}
+
+/* --- Bar ----------------------------------------------------------------- */
+
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  height: var(--bar);
+  padding: 0 var(--edge);
+  background: var(--bar-field);
+  color: var(--bar-text);
+}
+
+.bar a { color: inherit; text-decoration: none; }
+.bar-year { font-size: 26px; font-stretch: 62.5%; font-weight: var(--strong); }
+.bar-links { display: flex; gap: 22px; font-stretch: 85%; }
+.bar-links a { padding: 6px 0; border-bottom: 2px solid transparent; }
+.bar-links a:hover, .bar-links a[aria-current] { border-color: currentColor; }
+
+.looks { display: flex; margin-left: auto; }
+.looks label { position: relative; cursor: pointer; }
+.looks input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.looks span {
+  display: block;
+  padding: 6px 14px;
+  font-stretch: 85%;
+  font-weight: var(--label);
+  white-space: nowrap;
+}
+.looks input:checked + span { background: var(--cycling); color: var(--ink); }
+.looks input:focus-visible + span { outline: 3px solid var(--bar-text); outline-offset: 2px; }
+
+/* --- Opening ------------------------------------------------------------- */
+
+.opening {
+  --main: var(--cycling);
+  position: relative;
+  isolation: isolate;
+  height: calc(100vh - var(--bar));
+  height: calc(100svh - var(--bar));
+  min-height: 580px;
+  overflow: hidden;
+  background: var(--main);
+  color: var(--ink);
+}
+
+.fields, .switches, .opening canvas { position: absolute; inset: 0; }
+.opening canvas { width: 100%; height: 100%; pointer-events: none; }
+
+.field, .switch {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--at);
+  width: var(--size);
+  transition: left 0.55s cubic-bezier(0.3, 0.7, 0.1, 1), width 0.55s cubic-bezier(0.3, 0.7, 0.1, 1),
+    top 0.55s cubic-bezier(0.3, 0.7, 0.1, 1), height 0.55s cubic-bezier(0.3, 0.7, 0.1, 1);
+}
+
+.field { background: var(--sport); }
+
+.switch {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 20px 0 0 14px;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  font-stretch: 75%;
+  line-height: 1.05;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.switch.lead { padding-left: var(--edge); }
+.switch-back { display: none; margin-top: 4px; font-size: 17px; font-weight: var(--label); text-decoration: underline; text-underline-offset: 3px; }
+.switch[aria-pressed="true"] .switch-back { display: block; }
+.switch:focus-visible { outline-offset: -6px; }
+.switch-name { font-size: clamp(19px, 1.9vw, 38px); font-weight: var(--strong); }
+.switch-hours { font-size: clamp(17px, 1.5vw, 30px); font-weight: var(--label); }
+.switch span { -webkit-text-stroke: 7px var(--sport); paint-order: stroke fill; stroke-linejoin: round; }
+.switch:hover .switch-name { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 4px; }
+
+.headline {
+  /* Numeral widths average a third of their height, so this keeps the words in the main field. */
+  --number: min(29vw, 54vh, calc((var(--main-size, 71vw) - var(--edge) - 16.5vw) / (var(--chars, 5) * 0.338)));
+  position: absolute;
+  left: var(--edge);
+  bottom: calc(60px + var(--number) * 0.19);
+  display: grid;
+  grid-template-rows: 1fr auto;
+  column-gap: clamp(16px, 1.8vw, 28px);
+  align-items: end;
+  pointer-events: none;
+}
+
+.headline h1 { display: contents; }
+.headline .huge { grid-row: 1 / 3; font-size: var(--number); }
+.headline .unit { grid-column: 2; max-width: 4em; font-size: clamp(34px, 5vw, 124px); }
+.headline .huge, .headline .unit, .facts {
+  -webkit-text-stroke: 9px var(--main);
+  paint-order: stroke fill;
+  stroke-linejoin: round;
+}
+
+.facts {
+  grid-column: 2;
+  margin-top: 10px;
+  font-size: clamp(17px, 1.45vw, 34px);
+  font-stretch: 85%;
+  line-height: 1.24;
+}
+.facts b { font-weight: var(--strong); }
+
+.player {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  height: 64px;
+  padding: 0 var(--edge);
+}
+
+.play {
+  flex: none;
+  min-width: 128px;
+  padding: 8px 14px;
+  border: 0;
+  background: var(--ink);
+  color: #fff;
+  font-stretch: 85%;
+  font-weight: var(--strong);
+}
+
+.scrub {
+  flex: 1;
+  min-width: 60px;
+  height: 32px;
+  margin: 0;
+  appearance: none;
+  background: linear-gradient(currentColor, currentColor) center / 100% 3px no-repeat;
+  cursor: pointer;
+}
+.scrub::-webkit-slider-thumb { appearance: none; width: 14px; height: 26px; border: 0; border-radius: 0; background: currentColor; }
+.scrub::-moz-range-thumb { width: 14px; height: 26px; border: 0; border-radius: 0; background: currentColor; }
+.scrub-date { flex: none; min-width: 6.4em; font-stretch: 85%; font-weight: var(--strong); text-align: right; }
+
+/* --- Bands --------------------------------------------------------------- */
+
+.band {
+  --field: var(--sport);
+  --on: var(--ink);
+  position: relative;
+  padding: clamp(56px, 7vw, 112px) var(--gutter);
+  background: var(--field);
+  color: var(--on);
+}
+
+#year { --field: var(--ink); --on: #fff; }
+#tours { --field: #fff; }
+
+.head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
+  column-gap: clamp(20px, 2.4vw, 40px);
+  align-items: end;
+}
+.has-comma .head { padding-bottom: 3vw; }
+.head h2 { display: contents; }
+.head .huge { grid-row: 1 / 3; font-size: min(27vw, calc(135vw / var(--chars, 5)), 480px); }
+#year .huge { font-size: min(21vw, 380px); }
+.head .unit { font-size: clamp(34px, 4.8vw, 74px); }
+.head .lede { margin-top: 14px; }
+
+.band figure { margin-top: clamp(40px, 5vw, 76px); }
+.chart { position: relative; margin-top: 18px; }
+
+.filter { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.filter button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px 5px 11px;
+  border: 2px solid var(--sport, currentColor);
+  background: none;
+  font-stretch: 85%;
+  font-weight: var(--label);
+}
+.filter button[data-sport]::before {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--sport);
+  content: "";
+}
+.filter button:not([data-sport]) { padding-left: 14px; }
+.filter button[aria-pressed="true"] { background: var(--sport, var(--on)); color: var(--ink); }
+.filter button[aria-pressed="true"]::before { background: var(--ink); }
+
+/* Marks: one tab stop per chart, arrow keys move inside it. */
+.mark { cursor: pointer; outline: none; }
+.mark .hit { fill: transparent; stroke: transparent; stroke-width: 2.5; }
+.mark:focus-visible .hit, :is(.days, .runs) .mark:hover .hit { stroke: var(--on); }
+
+.tip {
+  position: fixed;
+  z-index: 20;
+  top: 0;
+  left: 0;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 10px 14px 12px;
+  background: #fff;
+  box-shadow: 0 0 0 3px var(--ink);
+  color: var(--ink);
+  font-size: 15px;
+  font-stretch: 90%;
+  line-height: 1.35;
+  pointer-events: none;
+}
+.tip[hidden] { display: none; }
+.tip strong { display: block; font-size: 18px; font-stretch: 80%; font-weight: var(--strong); line-height: 1.15; }
+.tip dl { display: grid; grid-template-columns: auto auto; gap: 1px 16px; margin: 8px 0 0; }
+.tip dd { margin: 0; font-weight: var(--label); text-align: right; }
+
+.foot { padding: 40px var(--gutter) 56px; background: var(--ink); color: #fff; }
+
+/* --- Charts -------------------------------------------------------------- */
+
+.grid { stroke: currentColor; stroke-opacity: 0.18; stroke-width: 1.5; }
+.ground { stroke: currentColor; stroke-width: 3; }
+.axis { fill-opacity: 0.8; }
+.span, .divide { stroke: currentColor; stroke-width: 2.5; }
+.span-label { font-weight: var(--strong); }
+.cursor { stroke: currentColor; stroke-width: 2; }
+.halo, .now-glow, .beam, .sky { display: none; fill: none; }
+.line { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 3; }
+.passed-label, .peak, .stop-name { stroke: var(--field); stroke-linejoin: round; stroke-width: 7; paint-order: stroke; }
+
+.rest { fill: currentColor; fill-opacity: 0.38; }
+.lamp { fill: var(--sport); }
+.month-total { font-size: 26px; font-stretch: 62.5%; font-weight: var(--strong); }
+
+.past { fill: none; stroke: currentColor; stroke-opacity: 0.42; stroke-width: 1.75; }
+.past.rival { stroke-opacity: 1; stroke-width: 2.5; }
+.now { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 9; }
+.now-head { fill: currentColor; }
+.now-label { font-size: 64px; font-stretch: 62.5%; font-weight: var(--huge); }
+.now-total, .past-label.rival, .passed-label { font-weight: var(--strong); }
+.now-total { font-size: 20px; }
+.past-label, .passed-label { font-size: 16px; }
+.leader { fill: none; stroke: currentColor; stroke-opacity: 0.5; }
+.passed { fill: var(--field); stroke: currentColor; stroke-width: 3; }
+
+.needle { fill: currentColor; }
+.mark:hover .needle, .mark.on .needle { fill: #fff; }
+.portraits {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  gap: clamp(12px, 2.6vw, 44px);
+  margin: 10px 0 -230px;
+  pointer-events: none;
+}
+.portraits:empty { display: none; }
+.portrait { display: flex; flex-direction: column; font-stretch: 85%; line-height: 1.25; pointer-events: auto; }
+.portrait b { margin-top: 6px; font-size: 28px; font-stretch: 62.5%; font-weight: var(--strong); line-height: 1.1; }
+
+/* Tours */
+.banner {
+  margin: 0 -0.02em;
+  font-stretch: 62.5%;
+  font-weight: var(--huge);
+  letter-spacing: -0.012em;
+  line-height: 0.9;
+  white-space: nowrap;
+}
+.tour { display: grid; grid-template-columns: minmax(330px, 5fr) 8fr; gap: clamp(24px, 4vw, 64px); margin-top: clamp(28px, 4vw, 60px); }
+.tour-size { display: flex; align-items: flex-end; gap: 0.4rem 14px; }
+.tour-size .huge { font-size: clamp(100px, 13vw, 210px); }
+.tour-size .unit { font-size: clamp(30px, 3.6vw, 56px); }
+.tour .lede { margin-top: 20px; }
+.stages { width: 100%; margin-top: 26px; border-collapse: collapse; font-stretch: 85%; line-height: 1.2; }
+.stages th, .stages td { padding: 6px 0; text-align: right; font-variant-numeric: tabular-nums; }
+.stages th { font-weight: var(--strong); }
+.stages tbody th { width: 2em; }
+.stages tbody th, .stages td:nth-child(2), .stages th:first-child { text-align: left; }
+.stages tbody tr { border-top: 1.5px solid color-mix(in srgb, currentColor 22%, transparent); }
+.stages tr.on { background: var(--cycling); color: var(--ink); }
+.focused .stages tbody tr:not(.on) { opacity: 0.45; }
+
+.road { fill: none; stroke: var(--cycling); stroke-linecap: round; stroke-linejoin: round; stroke-width: 15; }
+.small-map .road { stroke-width: 9; }
+.stop { fill: var(--on); }
+.mark .stop.hit { fill: var(--on); stroke: var(--field); }
+.mark:focus-visible .stop.hit { stroke: var(--running); }
+.stop.finish { fill: var(--field); stroke: var(--on); stroke-width: 5; }
+.stop-number { fill: var(--field); font-size: 14px; font-weight: var(--strong); }
+.stop-name { font-size: 16px; }
+.rider { fill: var(--field); stroke: var(--on); stroke-width: 5; }
+.focused .tour-map :is(.road, .line):not(.on) { stroke-opacity: 0.25; }
+.focused .stop-name { fill-opacity: 0.5; }
+
+.ground-fill { fill: var(--cycling); }
+.ridge { fill: none; stroke: currentColor; stroke-linejoin: round; stroke-width: 3; }
+.divide { stroke-opacity: 0.25; stroke-width: 1.5; }
+.day-number { font-weight: var(--strong); }
+.peak { font-size: 16px; font-weight: var(--strong); }
+.focused .ground-fill:not(.on) { fill-opacity: 0.35; }
+
+.tour-others { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: clamp(40px, 5vw, 80px); margin-top: clamp(48px, 6vw, 90px); }
+.tour-others:empty { display: none; }
+.tour-others h3 { font-size: clamp(30px, 3.4vw, 50px); font-stretch: 62.5%; font-weight: var(--huge); line-height: 1; }
+.tour-others p { max-width: 46ch; margin-top: 10px; }
+.small-pair { display: flex; gap: 20px; margin-top: 22px; }
+.small-map { flex: 0 0 38%; }
+.small-profile { flex: 1; min-width: 0; }
+
+/* Running */
+#running { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); column-gap: 40px; }
+#running .head { align-self: end; }
+#running figure { grid-column: 1 / -1; }
+#running figcaption { display: flex; flex-wrap: wrap; gap: 6px 28px; justify-content: space-between; }
+.art { min-height: 400px; color: #fff; }
+.art .line { stroke-width: 2.5; }
+.bar-fill { fill: color-mix(in oklab, var(--ink), #fff var(--light)); }
+.seam { stroke: var(--field); stroke-width: 2.5; }
+.bar-label { font-weight: var(--strong); }
+.ramp { display: inline-flex; align-items: center; gap: 10px; font-size: 16px; font-weight: var(--label); }
+.ramp i { width: 120px; height: 14px; background: linear-gradient(90deg in oklab, var(--ink), #fff); }
+
+/* Hiking */
+#hiking { overflow: clip; }
+#hiking:has(.range) { padding-bottom: 0; }
+#hiking .range { width: 100vw; margin-inline: calc(50% - 50vw); overflow: hidden; }
+.pole { stroke: currentColor; stroke-width: 2; }
+.flag-name { font-size: 17px; font-weight: var(--strong); font-stretch: 75%; }
+.mountain { fill: color-mix(in oklab, #0a3b2c, #17925f calc(100% - var(--near))); }
+.rim { fill: none; stroke: #fff; stroke-linejoin: round; stroke-width: 2.5; }
+.mark:is(:hover, :focus-visible) .mountain { fill: var(--ink); }
+
+/* Walking */
+#walking .wall .line { stroke-width: 2.5; }
+#walking .mark:is(:hover, :focus-visible) .line { stroke: #fff; stroke-width: 4; }
+#walking .head { width: fit-content; max-width: 100%; }
+#walking .lede { max-width: 21ch; }
+
+/* --- Night ride ---------------------------------------------------------- */
+
+[data-look="night"] {
+  --page: var(--ink);
+  --bar-field: #0b090de0;
+  --bar-text: var(--paper);
+
+  & .bar { backdrop-filter: blur(10px); }
+  & .opening { background: none; color: var(--paper); }
+  & .field { bottom: auto; height: 3px; box-shadow: 0 0 18px 2px var(--sport); }
+  & .switch { color: var(--sport); }
+  & .opening canvas { mask-image: linear-gradient(#000 calc(100% - 130px), transparent calc(100% - 56px)); }
+  & .headline :is(.huge, .unit), & .facts { -webkit-text-stroke-color: transparent; }
+  & .switch span { -webkit-text-stroke-color: var(--ink); }
+  & .facts, & .headline .unit { text-shadow: 0 0 6px var(--ink), 0 0 6px var(--ink), 0 0 14px var(--ink); }
+  & .play { background: var(--paper); color: var(--ink); }
+  & .player { color: var(--paper); }
+  & .foot { color: var(--paper); }
+  & :is(.band, #year, #tours) { --field: var(--ink); --on: var(--paper); }
+  & .band .huge, & .banner, & .tour-others h3 { color: var(--sport, var(--paper)); }
+  & .tip { background: #1d1823; box-shadow: 0 0 0 1px #ffffff30, 0 14px 44px #000; color: var(--paper); }
+
+  & .halo {
+    display: inline;
+    stroke: var(--sport);
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-opacity: 0.5;
+    stroke-width: 7;
+    filter: blur(5px);
+  }
+  & .line { stroke: color-mix(in oklab, var(--sport), #fff 35%); stroke-width: 2; }
+
+  /* Days are lamps, with room for their glow. */
+  & .lamp { transform: scale(1.75); transform-box: fill-box; transform-origin: center; }
+  & .lamp[data-sport="cycling"] { fill: url(#lamp-cycling); }
+  & .lamp[data-sport="running"] { fill: url(#lamp-running); }
+  & .lamp[data-sport="hiking"] { fill: url(#lamp-hiking); }
+  & .lamp[data-sport="walking"] { fill: url(#lamp-walking); }
+
+  /* This year is a headlight pulling away from the rest. */
+  & .past { stroke: var(--cycling); stroke-opacity: 0.34; }
+  & .past.rival { stroke-opacity: 0.8; stroke-width: 1.75; }
+  & .now { stroke: url(#sweep-cycling); stroke-width: 4; }
+  & .now-glow {
+    display: inline;
+    stroke: var(--cycling);
+    stroke-linejoin: round;
+    stroke-opacity: 0.75;
+    stroke-width: 13;
+    filter: blur(11px);
+  }
+  & .beam { display: inline; fill: url(#lamp-cycling); }
+  & .now-head { fill: #fff; }
+  & .passed { stroke: var(--cycling); }
+
+  & .needle { fill: url(#beam-cycling); }
+  & .mark:is(:hover, .on) .needle { fill: #fff; }
+
+  & #tours { --sport: var(--cycling); }
+  & .road { stroke: none; }
+  & .tour-map .line { stroke-width: 3; }
+  & .mark .stop.hit { fill: var(--ink); stroke: var(--cycling); }
+  & .stop-number { fill: var(--paper); }
+  & .stop, & .rider { stroke: var(--cycling); }
+  & .rider { fill: #fff; }
+  & .stages tr.on { background: #ffb23e2b; color: var(--paper); }
+  & .sky { display: inline; fill: url(#dusk-cycling); }
+  & .ground-fill, & .focused .ground-fill:not(.on) { fill: var(--ink); fill-opacity: 1; }
+  & .ridge { stroke: var(--cycling); stroke-width: 2; }
+  & .focused .ridge:not(.on) { stroke-opacity: 0.35; }
+
+  & .bars { filter: drop-shadow(0 0 9px color-mix(in srgb, var(--running) 65%, transparent)); }
+  & .bar-fill {
+    --warm: color-mix(in oklab, #5a1411, var(--running) min(100%, var(--light) * 1.8));
+    fill: color-mix(in oklab, var(--warm), #fff1ee max(0%, (var(--light) - 55%) * 2));
+  }
+  & .ramp i { background: linear-gradient(90deg in oklab, #5a1411, var(--running) 55%, #fff1ee); }
+
+  & #hiking .range { background: radial-gradient(75% 90% at 50% 100%, #3ce3a62e, transparent); }
+  & .mountain { fill: color-mix(in oklab, #1c3f35 calc(100% - var(--near)), var(--ink)); }
+  & .rim { stroke: var(--hiking); stroke-width: 2; }
+  & .pole { stroke-opacity: 0.5; stroke-width: 1; }
+  & .mark:is(:hover, :focus-visible) .mountain { fill: #2c6a58; }
+}
+
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+
+/* --- Small screens ------------------------------------------------------- */
+
+@media (max-width: 999px) {
+  .bar-links { display: none; }
+  .switch { padding-left: 8px; font-stretch: 62.5%; }
+  .switch-name { font-size: 18px; }
+  .tour { grid-template-columns: minmax(0, 1fr); }
+  #running { display: block; }
+  .art { height: 300px; min-height: 0; margin-top: 32px; }
+}
+
+@media (max-width: 699px) {
+  body { font-size: 16px; }
+  .looks span { padding: 6px 11px; }
+
+  .fields, .switches { bottom: 64px; }
+  .field, .switch { top: var(--at); bottom: auto; left: 0; width: 100%; height: var(--size); }
+  .switch, .switch.lead { flex-direction: row; gap: 9px; align-items: baseline; padding: 10px var(--edge) 0; font-stretch: 75%; }
+  .switch-name { font-size: 21px; }
+  .headline {
+    --number: min(52vw, 30vh, calc(260vw / var(--chars, 5)));
+    right: var(--edge);
+    bottom: calc(64px + var(--others) + 14px);
+    display: block;
+  }
+  .headline h1 { display: block; line-height: 0.8; }
+  .headline .unit { display: block; max-width: none; margin-top: calc(var(--number) * 0.2); }
+  .facts { display: grid; grid-template-columns: auto auto; justify-content: start; gap: 0 22px; }
+  .player { background: var(--ink); color: #fff; }
+  .play { min-width: 112px; background: #fff; color: var(--ink); }
+
+  .head { display: block; }
+  .head .huge, #year .huge { display: block; font-size: min(56vw, calc(270vw / var(--chars, 5))); }
+  .head .unit { display: block; margin-top: calc(24px + 3vw); }
+  .has-comma .head .unit { margin-top: calc(24px + 9vw); }
+  .portraits { flex-wrap: wrap; justify-content: space-between; gap: 22px 12px; margin-bottom: 26px; }
+  .portrait { width: 46%; }
+  .past-label { font-size: 14px; }
+  .now-label { font-size: 44px; }
+  .month-total { font-size: 14px; }
+  .small-pair { gap: 12px; }
+  #hiking .range { width: auto; margin-inline: 0; }
+  #walking .lede { max-width: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .field, .switch { transition: none; }
+}

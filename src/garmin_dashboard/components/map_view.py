@@ -22,7 +22,6 @@ rather than folium so the dashboard runs out of the box on any
 
 from __future__ import annotations
 
-import json
 import math
 import sqlite3
 from collections.abc import Mapping, Sequence
@@ -35,6 +34,9 @@ except ImportError:  # pragma: no cover
     pdk = None  # type: ignore[assignment]
 
 import streamlit as st
+
+from garmin_analytics.geo import parse_path_json as _parse_path_json
+from garmin_analytics.geo import segment_length_m as _segment_length_m
 
 __all__ = [
     "ROUTE_HEATMAP_AGGREGATION_VERSION",
@@ -165,70 +167,6 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row[1].lower() for row in conn.execute(f'PRAGMA table_info("{table}")')}
 
 
-def _parse_path_json(blob: Any) -> list[tuple[float, float]]:  # noqa: PLR0912 -- shape-tolerant parser
-    """Parse the upstream ``activity_path.path_json`` value.
-
-    Garmin-health-data writes one of these shapes here:
-
-    * a JSON list of ``[lon, lat]`` pairs,
-    * a JSON list of ``[lat, lon]`` pairs, or
-    * a JSON list of dicts like ``[{"lat": ..., "lon": ...}, ...]``.
-
-    We accept either, plus dicts that use ``latitude`` / ``longitude``
-    spelled out. Returns an empty list on any parse failure.
-    """
-    if blob is None:
-        return []
-    try:
-        data = json.loads(blob) if isinstance(blob, (str, bytes, bytearray)) else blob
-    except (TypeError, ValueError):
-        return []
-    if not isinstance(data, list):
-        return []
-
-    out: list[tuple[float, float]] = []
-    for item in data:
-        lat: float | None = None
-        lon: float | None = None
-        if isinstance(item, (list, tuple)) and len(item) >= 2:
-            try:
-                v0 = float(item[0])
-                v1 = float(item[1])
-            except (TypeError, ValueError):
-                continue
-            # garmin-health-data writes [lon, lat] (GeoJSON convention).
-            # Try that first; fall back to [lat, lon] if v0 is outside lat range.
-            if -180.0 <= v0 <= 180.0 and -90.0 <= v1 <= 90.0:
-                lon, lat = v0, v1
-            elif -90.0 <= v0 <= 90.0 and -180.0 <= v1 <= 180.0:
-                lat, lon = v0, v1
-            else:
-                continue
-        elif isinstance(item, dict):
-            for k in ("lat", "latitude"):
-                if k in item and item[k] is not None:
-                    try:
-                        lat = float(item[k])
-                    except (TypeError, ValueError):
-                        lat = None
-                    break
-            for k in ("lon", "lng", "longitude"):
-                if k in item and item[k] is not None:
-                    try:
-                        lon = float(item[k])
-                    except (TypeError, ValueError):
-                        lon = None
-                    break
-        if lat is None or lon is None:
-            continue
-        if not (math.isfinite(lat) and math.isfinite(lon)):
-            continue
-        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
-            continue
-        out.append((lat, lon))
-    return out
-
-
 def _start_lat_lon(conn: sqlite3.Connection, activity_id: int) -> tuple[float | None, float | None]:
     if not _has_table(conn, "v_activity"):
         return None, None
@@ -339,19 +277,6 @@ def _activity_segment_keys(
             keys.add((a, b))
         prev = cur
     return keys
-
-
-def _segment_length_m(start: tuple[float, float], end: tuple[float, float]) -> float:
-    """Great-circle distance in metres between a segment's two endpoints."""
-    lat1, lon1 = start
-    lat2, lon2 = end
-    radius_m = 6371000.0
-    phi1 = math.radians(lat1)
-    phi2 = math.radians(lat2)
-    d_phi = math.radians(lat2 - lat1)
-    d_lambda = math.radians(lon2 - lon1)
-    a = math.sin(d_phi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2) ** 2
-    return 2 * radius_m * math.asin(min(1.0, math.sqrt(a)))
 
 
 def _prefer_sample(current: _SegmentSample | None, candidate: _SegmentSample) -> bool:

@@ -80,6 +80,7 @@ include = ["garmin_analytics*", "garmin_dashboard*", "garmin_mcp*"]
 
 [tool.setuptools.package-data]
 garmin_analytics = ["*.sql"]
+"garmin_dashboard.year_review" = ["assets/*", "assets/fonts/*", "assets/js/*"]
 
 # ----------------------------------------------------------------------
 # Tooling configuration

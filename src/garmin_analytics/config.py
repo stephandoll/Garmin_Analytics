@@ -95,6 +95,7 @@ class PathsConfig:
     backup_dest: str = "~/Backups/Garmin"
     log_dir: str = "./logs"
     insights_html: str = "./exports/garmin-fitness-insights.html"
+    year_review_dir: str = "./exports"
 
 
 @dataclass(frozen=True, slots=True)

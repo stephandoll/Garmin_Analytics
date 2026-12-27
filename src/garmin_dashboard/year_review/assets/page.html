@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en" data-look="poster">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:; img-src data:">
+<title>{{year}} in miles</title>
+<style>
+{{style}}
+</style>
+</head>
+<body>
+<header class="bar">
+  <a class="bar-year" href="#opening">{{year}}</a>
+  <nav class="bar-links" aria-label="Sections"></nav>
+  <fieldset class="looks">
+    <legend class="unseen">Look</legend>
+    <label><input type="radio" name="look" value="poster" checked><span>Race poster</span></label>
+    <label><input type="radio" name="look" value="night"><span>Night ride</span></label>
+  </fieldset>
+</header>
+
+<main>
+  <section class="opening" id="opening">
+    <div class="fields" aria-hidden="true"></div>
+    <canvas class="settled" aria-hidden="true"></canvas>
+    <canvas class="live" aria-hidden="true"></canvas>
+    <div class="switches" role="group" aria-label="Show one sport"></div>
+    <div class="headline">
+      <h1><span class="huge"></span> <span class="unit"></span></h1>
+      <ul class="facts"></ul>
+    </div>
+    <div class="player">
+      <button type="button" class="play">Play the year</button>
+      <input type="range" class="scrub" min="0" step="1" aria-label="Day of the year">
+      <output class="scrub-date"></output>
+    </div>
+  </section>
+
+  <section class="band" id="year">
+    <div class="head">
+      <h2><span class="huge"></span> <span class="unit"></span></h2>
+      <p class="lede"></p>
+    </div>
+    <figure>
+      <figcaption></figcaption>
+      <div class="filter" role="group" aria-label="Show one sport"></div>
+      <div class="chart days"></div>
+    </figure>
+  </section>
+
+  <section class="band" id="cycling">
+    <div class="head">
+      <h2><span class="huge"></span> <span class="unit"></span></h2>
+      <p class="lede"></p>
+    </div>
+    <figure>
+      <figcaption></figcaption>
+      <div class="chart race"></div>
+    </figure>
+    <figure class="lengths">
+      <figcaption></figcaption>
+      <div class="portraits"></div>
+      <div class="chart rides"></div>
+    </figure>
+  </section>
+
+  <section class="band" id="tours"></section>
+
+  <section class="band" id="running">
+    <div class="head">
+      <h2><span class="huge"></span> <span class="unit"></span></h2>
+      <p class="lede"></p>
+    </div>
+    <div class="art"></div>
+    <figure>
+      <figcaption></figcaption>
+      <div class="chart runs"></div>
+    </figure>
+  </section>
+
+  <section class="band" id="hiking">
+    <div class="head">
+      <h2><span class="huge"></span> <span class="unit"></span></h2>
+      <p class="lede"></p>
+    </div>
+    <figure>
+      <figcaption></figcaption>
+      <div class="chart range"></div>
+    </figure>
+  </section>
+
+  <section class="band" id="walking">
+    <div class="head">
+      <h2><span class="huge"></span> <span class="unit"></span></h2>
+      <p class="lede"></p>
+    </div>
+    <figure>
+      <figcaption></figcaption>
+      <div class="chart wall"></div>
+    </figure>
+  </section>
+</main>
+
+<footer class="foot">
+  <p class="foot-date"></p>
+  <p>This page contains your exact routes, including where you live. Keep it private.</p>
+</footer>
+
+<div class="tip" role="status" hidden></div>
+<noscript><p class="foot">This page draws its charts with JavaScript, which is turned off in this browser.</p></noscript>
+<script type="application/json" id="data">{{data}}</script>
+<script>
+{{script}}
+</script>
+</body>
+</html>

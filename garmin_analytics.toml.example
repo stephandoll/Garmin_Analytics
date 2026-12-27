@@ -26,6 +26,8 @@ raw_files_dir = "./garmin_files"
 backup_dest = "~/Backups/Garmin"  # change to your preferred destination
 log_dir = "./logs"
 insights_html = "./exports/garmin-fitness-insights.html"
+# Year-in-review pages contain exact routes. Keep this folder private.
+year_review_dir = "./exports"
 
 [logging]
 level = "INFO"  # DEBUG | INFO | WARNING | ERROR
