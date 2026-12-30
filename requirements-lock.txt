@@ -220,7 +220,7 @@ protobuf==7.35.0
     # via streamlit
 py-key-value-aio[filetree, keyring, memory]==0.4.6
     # via fastmcp-slim
-pyarrow==24.0.0
+pyarrow==26.0.1
     # via streamlit
 pycparser==3.0
     # via cffi
